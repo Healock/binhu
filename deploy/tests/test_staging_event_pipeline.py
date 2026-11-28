@@ -1605,6 +1605,25 @@ class StagingEventPipelineCandidateTests(unittest.TestCase):
             with self.subTest(run_id=run_id), self.assertRaises(SystemExit):
                 staging_gateway.retire(run_id)
 
+    def test_superseded_retirement_rejects_active_or_newer_run_before_docker(self):
+        active = "STG-20261128-01"
+        state = {"environment": "staging", "run_id": active, "started": True,
+                 "project": f"binhu-staging-event-pipeline-{active.lower()}"}
+        with (patch.dict(staging_gateway.os.environ, {}, clear=True),
+              patch.object(staging_gateway, "_retirement_file", return_value=state),
+              patch.object(staging_gateway, "_retirement_run") as docker):
+            for target in (active, "STG-20261129-01"):
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, "identity_mismatch"):
+                    staging_gateway.retire_superseded(target)
+            docker.assert_not_called()
+
+    def test_superseded_retirement_cannot_be_called_via_deploy_sudo(self):
+        with (patch.dict(staging_gateway.os.environ, {"SUDO_USER": "binhu-staging-deploy"}),
+              patch.object(staging_gateway, "_retirement_file") as read):
+            with self.assertRaises(SystemExit):
+                staging_gateway.retire_superseded("STG-20261127-02")
+            read.assert_not_called()
+
     def test_retirement_sudoers_has_no_wildcard(self):
         install = (
             Path(__file__).parents[1] / "environments" / "event_pipeline" /

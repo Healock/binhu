@@ -62,6 +62,12 @@ Flink 作业身份。通过后只对旧运行执行 `docker compose down --remov
 写入 root-only 证据目录；如果旧运行有活动 Flink 作业，证据会明确记录事件投影在
 新运行恢复 apply 前暂停。Production 和 Staging 应用核心容器必须保持不变。
 
+Staging 页面已启用替代任务读模型后，服务器 root 可通过已安装的同一入口执行
+`/usr/local/libexec/binhu-staging-event-pipeline-gateway.py retire-superseded <旧运行号>`。
+该操作要求应用配置、Redis 就绪标记和有效 checkpoint 都指向较新的当前运行，逐一核对旧项目容器和配置摘要。
+它停止并删除目标容器，保留网络、命名卷、checkpoint、候选文件与证据，并在原证据目录记录前后状态。
+远程发布专用账号没有此操作的 sudo 权限。完成一次切换后，在确认业务读回和保留恢复材料后及时退役被替换的运行。
+
 ### GitHub Actions 隔离环境
 
 `Install Dev event-pipeline gateway`、`Prepare Dev event pipeline`、

@@ -198,7 +198,7 @@ def extract_candidate(bundle: Path, target: Path, run_id: str, commit: str) -> d
         fail("candidate manifest invalid")
     if (manifest.get("environment") != "staging" or manifest.get("run_id") != run_id
             or manifest.get("commit") != commit or manifest.get("ready_for_staging") is not True
-            or manifest.get("production_data") is not False):
+            or manifest.get("production_data") not in (None, False)):
         fail("candidate identity mismatch")
     expected = {name: hashlib.sha256(payload[name]).hexdigest()
                 for name in ("source.tar.gz", "pipeline-job.jar", "manifest.json")}
@@ -1150,6 +1150,113 @@ def _retirement_snapshot(run_id: str, project: str, *, successor: str = RETIRE_S
     }
 
 
+
+def _project_containers(project: str) -> dict[str, dict]:
+    ids = _retirement_run([
+        "docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}",
+    ]).stdout.split()
+    return _retirement_inspect(ids)
+
+
+def _project_volumes(project: str) -> list[str]:
+    return sorted(_retirement_run([
+        "docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}",
+    ]).stdout.split())
+
+
+def _verify_active_task_generation(active_run: str) -> None:
+    _retirement_run([
+        "docker", "exec", "binhu-staging-backend-1", "python", "-B", "-c",
+        "import sys; from config import settings as s; from redis import Redis; "
+        "run=sys.argv[1]; assert s.APP_ENVIRONMENT == 'staging' and "
+        "s.TASK_READ_MODEL_ENABLED and s.TASK_READ_MODEL_RUN_ID == run; "
+        "r=Redis.from_url(s.REDIS_URL, decode_responses=True, socket_connect_timeout=3, socket_timeout=5); "
+        "p='binhu:task-rm:v4:staging:'+run; "
+        "assert r.mget(p+':state', p+':flink-checkpoint') == ['ready:'+run, run]",
+        active_run,
+    ], timeout=15)
+
+
+def retire_superseded(run_id: str) -> None:
+    """Remove only containers from a selected older Staging project."""
+    if os.environ.get("SUDO_USER") or not RUN_RE.fullmatch(run_id):
+        fail("root operator and exact Staging run required")
+    current_path = STATE / "current.json"
+    current = _retirement_file(current_path)
+    active_run = str(current.get("run_id") or "")
+    active_project = "binhu-staging-event-pipeline-" + active_run.lower()
+    if (not RUN_RE.fullmatch(active_run) or run_id >= active_run
+            or current.get("environment") != "staging" or current.get("started") is not True
+            or current.get("project") != active_project or current.get("lifecycle_status") == "retired"):
+        raise ValueError("staging_retirement_run_identity_mismatch")
+    root = PIPELINE_RUNTIME_ROOT / run_id
+    if root.resolve() != root:
+        raise ValueError("staging_retirement_compose_identity_mismatch")
+    manifest = _retirement_file(root / "manifest.json")
+    compose_path = root / "compose.json"
+    spec = _retirement_file(compose_path)
+    project = "binhu-staging-event-pipeline-" + run_id.lower()
+    services = spec.get("services", {})
+    if (manifest.get("environment") != "staging" or manifest.get("run_id") != run_id
+            or manifest.get("project") != project or manifest.get("production_data") not in (None, False)
+            or spec.get("name") != project or not isinstance(services, dict) or not services
+            or hashlib.sha256(compose_path.read_bytes()).hexdigest() != manifest.get("hashes", {}).get("compose.json")):
+        raise ValueError("staging_retirement_compose_identity_mismatch")
+    _verify_active_task_generation(active_run)
+    targets = _project_containers(project)
+    if not targets:
+        print(json.dumps({"environment": "staging", "run_id": run_id, "status": "already_absent"}))
+        return
+    for name, item in targets.items():
+        if (item["environment"] != "staging" or item["run_id"] != run_id or item["project"] != project
+                or item["service"] not in services or not name.startswith(project + "-")
+                or not SHA_RE.fullmatch(item["id"]) or item["status"] not in {"running", "exited", "created"}):
+            raise ValueError("staging_retirement_target_container_identity_mismatch")
+    protected_names = [*STAGING_CORE, *PRODUCTION_CORE, "binhu-redis", "binhu-event-relay"]
+    core = _retirement_inspect(protected_names)
+    active = _project_containers(active_project)
+    required_services = {"jobmanager", "taskmanager", "business-bridge", "backend-outbox-relay"}
+    if (set(core) != set(protected_names) or any(c["status"] != "running" for c in core.values())
+            or not required_services.issubset({c["service"] for c in active.values() if c["status"] == "running"})):
+        raise ValueError("staging_retirement_core_service_unhealthy")
+    volumes = _project_volumes(project)
+    evidence_root = STATE / "evidence" / run_id
+    if evidence_root.resolve() != evidence_root:
+        raise ValueError("staging_retirement_evidence_path_invalid")
+    evidence_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    evidence = evidence_root / datetime.now(timezone.utc).strftime("superseded-%Y%m%dT%H%M%S%fZ")
+    evidence.mkdir(mode=0o700)
+    _write_private_evidence(evidence, "before.json", {
+        "target": run_id, "active": active_run, "containers": targets, "volumes": volumes,
+        "core": core, "active_containers": active,
+    })
+    try:
+        if _retirement_file(current_path) != current:
+            raise ValueError("staging_retirement_run_identity_mismatch")
+        _verify_active_task_generation(active_run)
+        running = [item["id"] for item in targets.values() if item["status"] == "running"]
+        if running:
+            _retirement_run(["docker", "stop", "--time", "30", *running], timeout=180)
+        _retirement_run(["docker", "rm", *(item["id"] for item in targets.values())], timeout=120)
+        if _project_containers(project) or _project_volumes(project) != volumes:
+            raise ValueError("staging_retirement_target_or_volume_state_invalid")
+        if _retirement_inspect(protected_names) != core or _project_containers(active_project) != active:
+            raise ValueError("staging_retirement_core_service_changed")
+        _verify_active_task_generation(active_run)
+        result = {"environment": "staging", "run_id": run_id, "active_run_id": active_run,
+                  "status": "retired", "containers_removed": len(targets),
+                  "running_containers_stopped": len(running), "volumes_preserved": len(volumes)}
+        _write_private_evidence(evidence, "result.json", result)
+        print(json.dumps(result, sort_keys=True))
+    except Exception:
+        _write_private_evidence(evidence, "failure.json", {
+            "run_id": run_id, "status": "failed", "reason": "staging_retirement_superseded_failed",
+        })
+        raise
+    finally:
+        _write_retirement_hashes(evidence)
+
+
 def retire(run_id: str) -> None:
     if run_id not in RETIRE_TARGETS:
         fail("retirement target is not approved")
@@ -1345,6 +1452,8 @@ def main() -> None:
         control(sys.argv[2], sys.argv[1]); return
     if len(sys.argv) == 3 and sys.argv[1] == "retire":
         retire(sys.argv[2]); return
+    if len(sys.argv) == 3 and sys.argv[1] == "retire-superseded":
+        retire_superseded(sys.argv[2]); return
     if len(sys.argv) == 3 and sys.argv[1] == "retire-failed":
         retire_failed(sys.argv[2]); return
     if (len(sys.argv) == 5 and sys.argv[1] == "sample"
