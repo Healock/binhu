@@ -520,16 +520,18 @@ async def get_process_instance(instance_id: int, conn=Depends(get_workflow_db),
             await cur.execute("SELECT 1 FROM process_tasks WHERE instance_id=%s AND JSON_CONTAINS(assignees,%s) LIMIT 1", (instance_id, json.dumps(int(user["id"]))))
             if not await cur.fetchone(): raise HTTPException(403, "无权查看该流程实例")
         await cur.execute(
-            "SELECT id,instance_id,node_key,node_name,task_order,status,assignees,primary_assignee_user_id,"
-            "escalation_stage,due_at,decision,decision_note,decided_by,decided_at,instance_no,title,"
-            "requester_user_id,status,current_node_key,definition.name FROM process_tasks task "
+            "SELECT task.id,task.instance_id,task.node_key,task.node_name,task.task_order,task.status,"
+            "task.assignees,task.primary_assignee_user_id,task.escalation_stage,task.due_at,task.decision,"
+            "task.decision_note,task.decided_by,task.decided_at,instance.instance_no,instance.title,"
+            "instance.requester_user_id,instance.status,instance.current_node_key,definition.name FROM process_tasks task "
             "JOIN process_instances instance ON instance.id=task.instance_id JOIN process_definitions definition "
             "ON definition.id=instance.process_definition_id WHERE task.instance_id=%s ORDER BY task.task_order,task.id", (instance_id,),
         )
         tasks = [_task_summary(row) for row in await cur.fetchall()]
         await cur.execute("SELECT id,task_id,event_type,actor_user_id,from_status,to_status,detail_json,created_at FROM process_events WHERE instance_id=%s ORDER BY id", (instance_id,))
         events = [{"id": int(row[0]), "task_id": row[1], "event_type": row[2], "actor_user_id": row[3], "from_status": row[4], "to_status": row[5], "detail": _json_value(row[6], {}), "created_at": row[7]} for row in await cur.fetchall()]
-    return {"id": int(instance[0]), "instance_no": instance[1], "process_definition_id": instance[2], "process_version_id": instance[3], "title": instance[4], "description": instance[5], "requester_user_id": instance[6], "status": instance[7], "current_node_key": instance[8], "form_data": _json_value(instance[9], {}), "submitted_at": instance[10], "completed_at": instance[11], "process_name": instance[12], "tasks": tasks, "events": events}
+        form_schema = await ProcessEngine(cur)._process_form_schema(int(instance[2]))
+    return {"id": int(instance[0]), "instance_no": instance[1], "process_definition_id": instance[2], "process_version_id": instance[3], "title": instance[4], "description": instance[5], "requester_user_id": instance[6], "status": instance[7], "current_node_key": instance[8], "form_data": _json_value(instance[9], {}), "submitted_at": instance[10], "completed_at": instance[11], "process_name": instance[12], "tasks": tasks, "events": events, "form_schema": form_schema}
 
 
 @router.post("/tasks/{task_id}/decision")

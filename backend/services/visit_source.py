@@ -359,12 +359,15 @@ async def preview_diff(
 
     from services.star_rating_import import (
         VisitCandidate,
+        _load_community_lookup,
         _load_visit_candidates,
+        normalize_community,
         choose_star_rating_matches,
         parse_star_rating_workbook,
     )
 
     parsed = await asyncio.to_thread(parse_star_rating_workbook, content, timezone_name)
+    _, community_lookup = await _load_community_lookup(conn)
     rating_address_keys = sorted({row.address_key for row in parsed.rows})
     candidates = await _load_visit_candidates(conn, rating_address_keys)
     if projected_detail_rows is not None:
@@ -411,6 +414,7 @@ async def preview_diff(
                 id=candidate_id,
                 address_key=visit.address_key,
                 visit_at=visit.visit_at,
+                community=visit.community,
                 existing_star_values=existing[1] if existing else None,
                 existing_time_difference_seconds=None,
             ))
@@ -431,13 +435,13 @@ async def preview_diff(
                 continue
             projected_candidates.append(candidate)
         candidates = projected_candidates
-    matches, _, unmatched, ambiguous = choose_star_rating_matches(parsed.rows, candidates)
+    matches, _, unmatched, ambiguous = choose_star_rating_matches(parsed.rows, candidates, community_lookup)
     inserted = 0
     updated = 0
     unchanged = 0
     for match in matches:
         incoming = match.rating.star_values(
-            canonical_community=match.rating.community,
+            canonical_community=community_lookup[normalize_community(match.rating.community)],
             time_difference_seconds=match.time_difference_seconds,
         )
         if match.visit.existing_star_values is None:
