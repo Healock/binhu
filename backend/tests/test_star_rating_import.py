@@ -100,11 +100,12 @@ class StarRatingMatchTests(unittest.TestCase):
             "Asia/Shanghai",
         ).rows[0]
 
-    def candidate(self, candidate_id: int, visit_at: datetime):
+    def candidate(self, candidate_id: int, visit_at: datetime, community="长板"):
         return VisitCandidate(
             id=candidate_id,
             address_key=self.rating.address_key,
             visit_at=visit_at,
+            community=community,
             existing_star_values=None,
             existing_time_difference_seconds=None,
         )
@@ -120,6 +121,7 @@ class StarRatingMatchTests(unittest.TestCase):
         matches, issues, unmatched, ambiguous = choose_star_rating_matches(
             [self.rating],
             [candidate],
+            {"长板": "长板"},
         )
 
         self.assertEqual(len(matches), 1)
@@ -137,6 +139,7 @@ class StarRatingMatchTests(unittest.TestCase):
         matches, issues, unmatched, ambiguous = choose_star_rating_matches(
             [self.rating],
             [candidate],
+            {"长板": "长板"},
         )
 
         self.assertEqual(matches, [])
@@ -157,9 +160,23 @@ class StarRatingMatchTests(unittest.TestCase):
         matches, _, _, _ = choose_star_rating_matches(
             [self.rating],
             [farther, nearer],
+            {"长板": "长板"},
         )
 
         self.assertEqual(matches[0].visit.id, 2)
+
+    def test_community_alias_can_match_but_other_community_cannot(self):
+        closer_other = self.candidate(1, self.rating.collected_at, "测试乙")
+        same_community_alias = self.candidate(2, self.rating.collected_at - timedelta(minutes=20), "测试别名")
+        lookup = {"长板": "长板", "测试别名": "长板", "测试乙": "测试乙"}
+        matches, _, unmatched, ambiguous = choose_star_rating_matches(
+            [self.rating], [closer_other, same_community_alias], lookup
+        )
+        self.assertEqual([match.visit.id for match in matches], [2])
+        self.assertEqual((unmatched, ambiguous), (0, 0))
+        matches, _, unmatched, _ = choose_star_rating_matches([self.rating], [closer_other], lookup)
+        self.assertEqual(matches, [])
+        self.assertEqual(unmatched, 1)
 
     def test_equal_distance_between_visits_is_ambiguous(self):
         before = self.candidate(
@@ -174,6 +191,7 @@ class StarRatingMatchTests(unittest.TestCase):
         matches, issues, unmatched, ambiguous = choose_star_rating_matches(
             [self.rating],
             [before, after],
+            {"长板": "长板"},
         )
 
         self.assertEqual(matches, [])
@@ -265,6 +283,7 @@ class StarRatingImportFlowTests(unittest.IsolatedAsyncioTestCase):
                     rating.address_key,
                     rating.collected_at - timedelta(minutes=30),
                     *([None] * 11),
+                    "长板",
                 )
             ]
         )

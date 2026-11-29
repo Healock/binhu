@@ -99,6 +99,7 @@ class VisitCandidate:
     id: int
     address_key: str
     visit_at: datetime
+    community: str
     existing_star_values: tuple[Any, ...] | None
     existing_time_difference_seconds: int | None
 
@@ -312,7 +313,7 @@ def parse_star_rating_workbook(
             )
             valid_rows += 1
             valid_dates.append(collected_date)
-            dedup_key = f"{address_key}|{collected_at.isoformat()}"
+            dedup_key = f"{community}|{address_key}|{collected_at.isoformat()}"
             previous = deduplicated.get(dedup_key)
             if previous:
                 ignored_rows += 1
@@ -343,12 +344,13 @@ def parse_star_rating_workbook(
 def choose_star_rating_matches(
     ratings: list[StarRatingRow],
     candidates: list[VisitCandidate],
+    community_lookup: dict[str, str],
 ) -> tuple[list[StarRatingMatch], list[ImportIssue], int, int]:
-    candidates_by_address: dict[str, list[VisitCandidate]] = {}
+    candidates_by_address: dict[tuple[str, str], list[VisitCandidate]] = {}
     for candidate in candidates:
-        candidates_by_address.setdefault(candidate.address_key, []).append(
-            candidate
-        )
+        community = community_lookup.get(normalize_community(candidate.community))
+        if community:
+            candidates_by_address.setdefault((community, candidate.address_key), []).append(candidate)
 
     proposed_by_visit: dict[int, list[StarRatingMatch]] = {}
     issues: list[ImportIssue] = []
@@ -356,7 +358,9 @@ def choose_star_rating_matches(
     ambiguous_rows = 0
     for rating in ratings:
         eligible: list[tuple[int, VisitCandidate]] = []
-        for candidate in candidates_by_address.get(rating.address_key, []):
+        community = community_lookup.get(normalize_community(rating.community))
+        same_address = candidates_by_address.get((community, rating.address_key), ()) if community else ()
+        for candidate in same_address:
             difference = int(
                 abs((rating.collected_at - candidate.visit_at).total_seconds())
             )
@@ -369,7 +373,7 @@ def choose_star_rating_matches(
                     "warning",
                     "star_rating_visit_not_found",
                     rating,
-                    "没有找到地址相同且采集时间前后 24 小时内的走访记录",
+                    "没有找到正式社区和地址相同、且采集时间前后 24 小时内的走访记录",
                 )
             )
             continue
@@ -442,10 +446,9 @@ async def _load_community_lookup(conn) -> tuple[set[str], dict[str, str]]:
         await cur.execute("SELECT id, name FROM _communities")
         community_rows = await cur.fetchall()
         communities = {str(row[1]).strip() for row in community_rows}
-        lookup = {
-            normalize_community(row[1]): str(row[1]).strip()
-            for row in community_rows
-        }
+        owners: dict[str, set[str]] = {}
+        for name in communities:
+            owners.setdefault(normalize_community(name), set()).add(name)
         await cur.execute(
             """
             SELECT a.alias, c.name
@@ -454,10 +457,9 @@ async def _load_community_lookup(conn) -> tuple[set[str], dict[str, str]]:
             """
         )
         for alias, community_name in await cur.fetchall():
-            lookup[normalize_community(alias)] = str(
-                community_name
-            ).strip()
-    return communities, lookup
+            owners.setdefault(normalize_community(alias), set()).add(str(community_name).strip())
+    # A normalized label claimed by more than one formal community is unresolved.
+    return communities, {key: next(iter(names)) for key, names in owners.items() if key and len(names) == 1}
 
 
 async def _load_visit_candidates(
@@ -474,7 +476,7 @@ async def _load_visit_candidates(
                        `星级派出所名称`, `星级所属社区`, `星级社区`,
                        `星级地址`, `得分`, `星级`, `星级采集时间`,
                        `星级采集日期`, `_raw_star_time`, `隐患详情`,
-                       `星级时间差秒`
+                       `星级时间差秒`, `社区`
                 FROM t_visit_details
                 WHERE `_address_key` IN ({placeholders})
                 """,
@@ -491,6 +493,7 @@ async def _load_visit_candidates(
                         id=int(row[0]),
                         address_key=str(row[1]),
                         visit_at=row[2],
+                        community=str(row[14] or ""),
                         existing_star_values=existing_values,
                         existing_time_difference_seconds=(
                             int(abs((row[9] - row[2]).total_seconds()))
@@ -550,18 +553,15 @@ async def import_star_rating_workbook(
     if manage_transaction:
         await conn.begin()
     try:
-        communities, community_lookup = await _load_community_lookup(conn)
+        _, community_lookup = await _load_community_lookup(conn)
         for rating in parsed.rows:
-            canonical = community_lookup.get(rating.community)
-            if canonical:
-                rating.community = canonical
-            elif rating.community not in communities:
+            if not community_lookup.get(normalize_community(rating.community)):
                 issues.append(
                     _issue(
                         "warning",
                         "star_rating_community_not_found",
                         rating,
-                        f"社区“{rating.community}”不在社区管理名单中",
+                        "无法唯一确认正式社区，请检查社区名称和别名",
                     )
                 )
 
@@ -574,7 +574,7 @@ async def import_star_rating_workbook(
             match_issues,
             unmatched_rows,
             ambiguous_rows,
-        ) = choose_star_rating_matches(parsed.rows, candidates)
+        ) = choose_star_rating_matches(parsed.rows, candidates, community_lookup)
         issues.extend(match_issues)
         ignored_rows += unmatched_rows + ambiguous_rows
 
@@ -598,7 +598,7 @@ async def import_star_rating_workbook(
         updates: list[tuple[Any, ...]] = []
         for match in matches:
             incoming_values = match.rating.star_values(
-                canonical_community=match.rating.community,
+                canonical_community=community_lookup[normalize_community(match.rating.community)],
                 time_difference_seconds=match.time_difference_seconds,
             )
             existing_values = match.visit.existing_star_values

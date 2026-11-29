@@ -275,8 +275,19 @@ class VisitSourceAdapterTests(unittest.IsolatedAsyncioTestCase):
             STAR_RATING_HEADERS[5]: "2026-06-10 10:00:00",
             STAR_RATING_HEADERS[6]: "",
         }
+        class CommunityCursor(EmptyCursor):
+            async def execute(self, query, params=None):
+                self.query = query
+
+            async def fetchall(self):
+                return [(1, "测试社区")] if self.query == "SELECT id, name FROM _communities" else []
+
+        class CommunityConnection(EmptyConnection):
+            def cursor(self):
+                return CommunityCursor()
+
         result = await preview_diff(
-            EmptyConnection(),
+            CommunityConnection(),
             kind="rating",
             rows=[rating],
             timezone_name="Asia/Shanghai",

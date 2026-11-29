@@ -230,6 +230,9 @@ jobs:
       - name: Check date navigation across session refreshes
         run: npm run test:date-range:browser
         working-directory: frontend
+      - name: Check list recovery and environment banner in browser
+        run: node tests/issueSweep.browser.mjs
+        working-directory: frontend
       - name: Check property annotation preview and confirmation in browser
         run: node tests/propertyAnnotation.browser.mjs
         working-directory: frontend

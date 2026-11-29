@@ -283,6 +283,8 @@ export default function GridMembers() {
   }
 
   const communityNames = communities.map(community => community.name)
+  const listHasError = categories.some(({ key }) => Boolean(categoryStates[key].error))
+  const listIsLoading = categories.some(({ key }) => categoryStates[key].loading)
   const total = categories.reduce(
     (sum, category) => sum + categoryStates[category.key].total,
     0,
@@ -559,7 +561,7 @@ export default function GridMembers() {
             ]}
           />
         </>}
-        meta={<Tag color="blue">共 {total} 人</Tag>}
+        meta={<Tag color={listHasError ? 'error' : 'blue'}>{listHasError ? '列表未完整加载' : listIsLoading ? '正在统计人数' : `共 ${total} 人`}</Tag>}
         actions={<Button onClick={refresh}>刷新</Button>}
       />
       {referenceErrors.length > 0 && (
@@ -594,11 +596,14 @@ export default function GridMembers() {
             label: (
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="font-semibold text-slate-800">{category.label}</span>
-                <Tag>{state.total} 人</Tag>
+                <Tag color={state.error ? 'error' : undefined}>{state.error ? '加载失败' : state.loading ? '加载中' : `${state.total} 人`}</Tag>
                 <span className="text-xs text-slate-400">{category.description}</span>
               </div>
             ),
-            children: (
+            children: state.error ? (
+              <Alert type="error" showIcon message={state.error}
+                action={<Button onClick={() => void fetch()}>重试</Button>} />
+            ) : (
               <>
                 <div className="hidden md:block">
                   <AppTable<GridMember>
@@ -609,7 +614,7 @@ export default function GridMembers() {
                       && (canManageIdentity || column.key !== 'id_card_number')
                     ))}
                     dataSource={state.rows}
-                    emptyText={state.error || '该分类暂无人员'}
+                    emptyText="该分类暂无人员"
                     loading={state.loading}
                     pagination={{
                       current: state.page,
@@ -653,7 +658,7 @@ export default function GridMembers() {
                     </div>
                   ) : (
                     <Card size="small">
-                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={state.error || '该分类暂无人员'} />
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该分类暂无人员" />
                     </Card>
                   )}
                   {!state.loading && state.total > pageSize && (
