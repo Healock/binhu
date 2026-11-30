@@ -9,6 +9,31 @@ import { useAuth } from '../context/AuthContext'
 
 function errorText(error: any, fallback: string) { return error?.response?.data?.detail || error?.message || fallback }
 function statusLabel(value: string) { return ({ running: '处理中', pending: '待处理', completed: '已完成', returned: '待重提', admin_hold: '待管理员处理', terminated: '已终止' } as Record<string, string>)[value] || value }
+type ProcessEvent = {
+  id: number
+  task_id: number | null
+  event_type: string
+  from_status?: string | null
+  to_status?: string | null
+  detail?: { note?: unknown } | null
+}
+
+type ProcessTaskDecision = { id: number; decision_note?: string | null }
+
+function returnNote(event: ProcessEvent | undefined, tasks: ProcessTaskDecision[]) {
+  const eventNote = event?.detail?.note
+  if (typeof eventNote === 'string' && eventNote.trim()) return eventNote
+  if (event?.task_id != null) {
+    const taskNote = tasks.find(task => task.id === event.task_id)?.decision_note
+    if (taskNote?.trim()) return taskNote
+  }
+  return '审批人未填写退回意见。'
+}
+
+function ReturnNoteText({ children }: { children: string }) {
+  return <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{children}</div>
+}
+
 function control(field: any, people: any[]) {
   if (field.type === 'textarea') return <Input.TextArea rows={3} maxLength={field.max_length} />
   if (field.type === 'number') return <InputNumber className="w-full" />
@@ -82,6 +107,11 @@ export default function ProcessCenter() {
   }
   const decide = async (taskId: number, decision: string) => { try { const values = await actionForm.validateFields(); await processApi.decideTask(taskId, { decision, note: values.note || '' }); message.success('处理成功'); actionForm.resetFields(); if (detail) await openDetail(detail.id); await load() } catch (error: any) { if (!error?.errorFields) message.error(errorText(error, '流程处理失败')) } }
   const intervene = async (terminate: boolean) => { if (!detail) return; try { const values = await actionForm.validateFields(); await processApi.adminIntervention(detail.id, { terminate, assignee_user_id: terminate ? undefined : values.assignee_user_id, note: values.note || '' }); message.success(terminate ? '流程已终止' : '流程已放行'); actionForm.resetFields(); await openDetail(detail.id); await load() } catch (error: any) { if (!error?.errorFields) message.error(errorText(error, '管理员处理失败')) } }
+  const events: ProcessEvent[] = detail?.events || []
+  const detailTasks: ProcessTaskDecision[] = detail?.tasks || []
+  const latestReturn = detail?.status === 'returned'
+    ? [...events].reverse().find(event => event.event_type === 'task_returned')
+    : undefined
   const currentTask = useMemo(() => detail?.tasks?.find((task: any) => task.status === 'pending' && task.assignees?.includes(user?.id)), [detail, user?.id])
   return <div className="grid gap-4"><PageHeader title="流程中心" description="查看我的待办和我发起的流程，处理权限以任务快照为准。" actions={<Space><Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>{canCreate && <Tooltip title={!loading && definitions.length === 0 ? '当前没有可发起的已发布流程' : null}><span><Button type="primary" icon={<PlusOutlined />} disabled={loading || definitions.length === 0} onClick={() => { const definition = definitions[0]; if (definition) void openCreate(definition) }}>发起流程</Button></span></Tooltip>}</Space>} /><Tabs items={[{ key: 'tasks', label: `我的待办${tasks.length ? ` (${tasks.length})` : ''}`, children: <Panel><Table loading={loading} rowKey="id" dataSource={tasks} locale={{ emptyText: <Empty description="暂无待办" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '标题', dataIndex: 'title' }, { title: '节点', dataIndex: 'node_name' }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '超时阶段', dataIndex: 'escalation_stage' }, { title: '操作', render: (_: any, row: any) => <Button onClick={() => void openDetail(row.instance_id)}>查看</Button> }]} /></Panel> }, { key: 'created', label: '我发起的', children: <Panel extra={<Select placeholder={definitions.length ? '选择流程后发起' : '暂无可发起流程'} disabled={loading || definitions.length === 0} value={undefined} options={definitions.map(item => ({ value: item.id, label: item.name }))} onChange={id => { const item = definitions.find(definition => definition.id === id); if (item) void openCreate(item) }} />}><Table loading={loading} rowKey="id" dataSource={instances} locale={{ emptyText: <Empty description="暂无发起记录" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '单号', dataIndex: 'instance_no' }, { title: '标题', dataIndex: 'title' }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '操作', render: (_: any, row: any) => <Button onClick={() => void openDetail(row.id)}>查看</Button> }]} /></Panel> }, ...(canManage ? [{ key: 'admin', label: `管理员挂起${adminHolds.length ? ` (${adminHolds.length})` : ''}`, children: <Panel><Table loading={loading} rowKey="id" dataSource={adminHolds} locale={{ emptyText: <Empty description="暂无挂起流程" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '标题', dataIndex: 'title' }, { title: '节点', dataIndex: 'node_name' }, { title: '阶段', dataIndex: 'escalation_stage' }, { title: '操作', render: (_: any, row: any) => <Button type="primary" onClick={() => void openDetail(row.instance_id)}>处理</Button> }]} /></Panel> }] : [])]} />
     <Modal open={createOpen} title={selectedDefinition ? `发起：${selectedDefinition.name}` : '发起流程'} okText="提交" cancelText="取消" onOk={() => void create()} onCancel={() => setCreateOpen(false)}><Form form={form} layout="vertical"><Form.Item name="title" label="标题" rules={[{ required: true }]}><Input maxLength={200} /></Form.Item><Form.Item name="description" label="说明"><Input.TextArea rows={2} /></Form.Item>{selectedDefinition?.form_schema?.fields?.map((field: any) => renderFormField(field, members))}</Form></Modal>
@@ -93,10 +123,35 @@ export default function ProcessCenter() {
           const person = field.type === 'person' ? members.find(item => item.account?.id === value) : undefined
           return <Descriptions.Item key={key} label={field.label || field.name}>{person?.name || (value == null || value === '' ? '—' : String(value))}</Descriptions.Item>
         })}
-      </Descriptions><section><h3 className="mb-2 font-medium">节点进度</h3><Table size="small" pagination={false} rowKey="id" dataSource={detail.tasks} columns={[{ title: '节点', dataIndex: 'node_name' }, { title: '处理人', dataIndex: 'assignees', render: (value: number[]) => value.join(', ') }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '阶段', dataIndex: 'escalation_stage' }]} /></section>{currentTask && canHandle && currentTask.status === 'pending' && <Form form={actionForm} layout="vertical"><Form.Item name="note" label="处理意见"><Input.TextArea rows={3} maxLength={2000} /></Form.Item><Space wrap><Button type="primary" onClick={() => void decide(currentTask.id, 'approve')}>同意</Button><Button onClick={() => void decide(currentTask.id, 'return')}>退回修改</Button><Button danger onClick={() => void decide(currentTask.id, 'reject')}>驳回</Button></Space></Form>}{detail.status === 'returned' && detail.requester_user_id === user?.id && canCreate && <Form form={resubmitForm} layout="vertical" onFinish={() => void resubmit()}>
-        {(detail.form_schema?.fields || []).map((field: any) => renderFormField(field, members))}
-        <Button type="primary" htmlType="submit">重新提交</Button>
-      </Form>}{detail.status === 'admin_hold' && canManage && <Form form={actionForm} layout="vertical"><Form.Item name="assignee_user_id" label="放行处理人" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={members.filter(item => item.account?.id).map(item => ({ value: item.account.id, label: `${item.name}（${item.position || '未设置岗位'}）` }))} /></Form.Item><Form.Item name="note" label="管理员说明"><Input.TextArea rows={2} /></Form.Item><Space><Button type="primary" onClick={() => void intervene(false)}>指派并继续</Button><Button danger onClick={() => void intervene(true)}>强制终止</Button></Space></Form>}<section><h3 className="mb-2 font-medium">事件流</h3><Timeline items={(detail.events || []).map((event: any) => ({ children: `${event.event_type} · ${event.from_status || '—'} → ${event.to_status || '—'}` }))} /></section></div>}</Drawer></div>
+      </Descriptions><section><h3 className="mb-2 font-medium">节点进度</h3><Table size="small" pagination={false} rowKey="id" dataSource={detail.tasks} columns={[{ title: '节点', dataIndex: 'node_name' }, { title: '处理人', dataIndex: 'assignees', render: (value: number[]) => value.join(', ') }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '阶段', dataIndex: 'escalation_stage' }]} /></section>{currentTask && canHandle && currentTask.status === 'pending' && <Form form={actionForm} layout="vertical"><Form.Item name="note" label="处理意见"><Input.TextArea rows={3} maxLength={2000} /></Form.Item><Space wrap><Button type="primary" onClick={() => void decide(currentTask.id, 'approve')}>同意</Button><Button onClick={() => void decide(currentTask.id, 'return')}>退回修改</Button><Button danger onClick={() => void decide(currentTask.id, 'reject')}>驳回</Button></Space></Form>}
+      {detail.status === 'returned' && detail.requester_user_id === user?.id && canCreate && (
+        <section className="grid min-w-0 gap-4" aria-label="修改后重新提交">
+          <Alert
+            type="warning"
+            showIcon
+            title="退回意见"
+            description={<ReturnNoteText>{latestReturn ? returnNote(latestReturn, detailTasks) : '暂无退回意见记录。'}</ReturnNoteText>}
+          />
+          <Form form={resubmitForm} layout="vertical" onFinish={() => void resubmit()}>
+            {(detail.form_schema?.fields || []).map((field: any) => renderFormField(field, members))}
+            <Button type="primary" htmlType="submit">重新提交</Button>
+          </Form>
+        </section>
+      )}
+      {detail.status === 'admin_hold' && canManage && <Form form={actionForm} layout="vertical"><Form.Item name="assignee_user_id" label="放行处理人" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" options={members.filter(item => item.account?.id).map(item => ({ value: item.account.id, label: `${item.name}（${item.position || '未设置岗位'}）` }))} /></Form.Item><Form.Item name="note" label="管理员说明"><Input.TextArea rows={2} /></Form.Item><Space><Button type="primary" onClick={() => void intervene(false)}>指派并继续</Button><Button danger onClick={() => void intervene(true)}>强制终止</Button></Space></Form>}
+      <section className="min-w-0">
+        <h3 className="mb-2 font-medium">事件流</h3>
+        <Timeline items={events.map(event => ({
+          key: event.id,
+          children: (
+            <div className="grid gap-1">
+              <div>{event.event_type === 'task_returned' ? '退回修改' : event.event_type} · {event.from_status || '—'} → {event.to_status || '—'}</div>
+              {event.event_type === 'task_returned' && <ReturnNoteText>{returnNote(event, detailTasks)}</ReturnNoteText>}
+            </div>
+          ),
+        }))} />
+      </section>
+    </div>}</Drawer></div>
 }
 
 function DividerLike({ children }: { children: string }) { return <div className="border-b border-[var(--app-border)] py-2 font-medium">{children}</div> }
