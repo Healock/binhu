@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, DatePicker, Form, Input, Modal, Popconfirm, Progress, Select, Space, Table, Tag, Upload, message, Tabs } from 'antd'
-import { DeleteOutlined, DownloadOutlined, EyeOutlined, PlusOutlined, QrcodeOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button, DatePicker, Form, Input, Modal, Popconfirm, Progress, Select, Space, Table, Tag, Upload, message, Tabs, Tooltip } from 'antd'
+import { DeleteOutlined, DownloadOutlined, EyeOutlined, PlusOutlined, QrcodeOutlined, QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons'
 import {
   apiErrorMessage,
   formatUTCTime,
@@ -33,6 +33,7 @@ import {
 import { downloadBlob, downloadUrl } from '../utils/fileDownload'
 import { PageHeader, Panel } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
+import CustomQrForms from './CustomQrForms'
 import useSystemTime from '../hooks/useSystemTime'
 import AuthenticatedImage from '../components/AuthenticatedImage'
 import { resolveRuntimeApiUrl } from '../utils/apiEnvironment'
@@ -92,6 +93,7 @@ export default function VenueCodeManagement() {
   const [loading, setLoading] = useState(false)
   const [qrLoadingId, setQrLoadingId] = useState<number | null>(null)
   const [error, setError] = useState('')
+  const [activeTab, setActiveTab] = useState('venue')
   const [visitFilters, setVisitFilters] = useState<{ venue_ids?: string; keyword?: string; start?: string; end?: string }>({})
   const [exportingVisits, setExportingVisits] = useState(false)
   const [exportProgress, setExportProgress] = useState<number | null>(0)
@@ -241,7 +243,7 @@ export default function VenueCodeManagement() {
               二维码
             </Button>
             {canManage && row.status !== 'deleted' && <>
-              <Button type="link" onClick={() => { setEditing(row); form.setFieldsValue(row); setModalOpen(true) }}>编辑</Button>
+              <Button type="link" onClick={() => { setEditing(row); form.setFieldsValue({ ...row, status: row.status === 'active' ? 'active' : 'inactive' }); setModalOpen(true) }}>编辑</Button>
               <Popconfirm
                 title="重新生成二维码？"
                 description="云端确认新二维码前，旧二维码仍然有效。"
@@ -278,29 +280,28 @@ export default function VenueCodeManagement() {
     },
   ]
 
+  const showCloud = activeTab !== 'custom-forms' && !!cloud
   const cloudWarning = cloud && (cloud.outbox_failed > 0 || cloud.uncertain_count > 0 || cloud.last_error_code)
 
   return (
     <div className="app-page min-w-0">
-      <PageHeader title="二维码管理" description="场所登记和饮酒报备均由云端接收、本地平台主动拉回。" />
-      {error && <Alert type="error" showIcon message={error} />}
-      {cloud && (
-        <Alert
-          type={cloudWarning ? 'warning' : cloud.enabled ? 'success' : 'info'}
-          showIcon
-          message={cloud.enabled ? '场所码云端链路' : '场所码云端链路未启用'}
-          description={cloud.enabled
-            ? `待同步 ${cloud.outbox_pending} 项，失败 ${cloud.outbox_failed} 项，待人工对账 ${cloud.uncertain_count} 项；最近拉取 ${cloud.last_pull_count} 条（入库 ${cloud.last_pull_accepted}、拒绝 ${cloud.last_pull_rejected}、稍后重试 ${cloud.last_pull_retry_later}、不确定 ${cloud.last_pull_uncertain}）；最近成功：${formatTime(cloud.last_success_at, systemTimezone)}`
-            : '当前仍使用本地场所码入口。生产切换前应保持此状态，完成影子验收后再逐项启用开关。'}
-        />
-      )}
-      <Tabs defaultActiveKey="venue" items={[{ key: 'venue', label: '场所登记码', children: <>
+      <PageHeader title="二维码管理" />
+      {activeTab !== 'custom-forms' && error && <Alert type="error" showIcon message={error} />}
+      {showCloud && cloudWarning && <Alert type="warning" showIcon message="二维码云端同步异常，请联系管理员核对" />}
+      <Tabs activeKey={activeTab} onChange={setActiveTab} tabBarExtraContent={showCloud && cloud ? <Tooltip trigger={['hover', 'focus', 'click']} title={cloud.enabled ? <div>
+        <div>待同步 {cloud.outbox_pending} 项，失败 {cloud.outbox_failed} 项，待对账 {cloud.uncertain_count} 项</div>
+        <div>最近拉取 {cloud.last_pull_count} 条，入库 {cloud.last_pull_accepted} 条，拒绝 {cloud.last_pull_rejected} 条</div>
+        <div>待重试 {cloud.last_pull_retry_later} 条，待核对 {cloud.last_pull_uncertain} 条</div>
+        <div>最近成功时间：{formatTime(cloud.last_success_at, systemTimezone)}</div>
+      </div> : '云端同步未启用，当前使用本地场所码。'}>
+        <Button type="text" icon={<QuestionCircleOutlined />} aria-label="二维码同步状态" />
+      </Tooltip> : undefined} items={[{ key: 'venue', label: '场所登记码', children: <>
       <Panel title="场所目录" padded={false}>
         <div className="p-4 flex flex-wrap items-center justify-between gap-3">
           <span>共 {venues.length} 个场所</span>
           <Space wrap>
             {canManage && <Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); form.setFieldsValue(emptyVenue); setModalOpen(true) }}>新增场所</Button>}
-            <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
+            <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
           </Space>
         </div>
         <Table rowKey="id" loading={loading} columns={columns} dataSource={venues} pagination={{ pageSize: 20 }} scroll={{ x: 1120 }} />
@@ -402,7 +403,7 @@ export default function VenueCodeManagement() {
           <div className="p-4 flex flex-wrap items-center gap-3"><Form layout="inline" onFinish={async values => { const filters = { keyword: values.keyword?.trim() || undefined, start: values.range?.[0]?.toISOString(), end: values.range?.[1]?.toISOString() }; setDrinkingFilters(filters); try { const result = await listDrinkingReports(filters); setDrinkingReports(result.data) } catch (reason: unknown) { message.error(apiErrorMessage(reason, '饮酒报备查询失败')) } }}><Form.Item name="keyword"><Input allowClear placeholder="姓名、单位、地点、事由、责任领导" style={{ width: 280 }} /></Form.Item><Form.Item name="range"><DatePicker.RangePicker showTime /></Form.Item><Button type="primary" htmlType="submit">查询</Button></Form></div>
           <Table rowKey="id" dataSource={drinkingReports} scroll={{ x: 1100 }} columns={[{ title: '姓名', dataIndex: 'name' }, { title: '单位职务', dataIndex: 'unit_position' }, { title: '饮酒时间', dataIndex: 'drinking_at', render: (value: string | null) => formatTime(value, systemTimezone) }, { title: '饮酒地点', dataIndex: 'drinking_place' }, { title: '邀约人', dataIndex: 'inviter' }, { title: '责任领导', dataIndex: 'responsible_leader_name' }, { title: '操作', render: (_: unknown, row: DrinkingReport) => <Button type="link" onClick={async () => { try { const detail = await getDrinkingReport(row.id); Modal.info({ title: '饮酒报备详情', width: 760, content: <DrinkingReportDetail detail={detail} timezone={systemTimezone} onExport={async () => { const blob = await exportDrinkingReportPdf(row.id); await downloadBlob(blob, `饮酒报备单-${row.name}.pdf`) }} /> }) } catch (reason: unknown) { message.error(apiErrorMessage(reason, '详情读取失败')) } }}>查看详情</Button> }]} />
         </Panel>
-      </> }]}/>
+      </> }, { key: 'custom-forms', label: '自定义表单码', children: <CustomQrForms canManage={canManage} /> }]}/>
       <Modal title={editing ? '编辑场所' : '新增场所'} open={modalOpen} onCancel={() => setModalOpen(false)} onOk={save}>
         <Form form={form} layout="vertical">
           <Form.Item name="name" label="场所名称" rules={[{ required: true }]}><Input /></Form.Item>

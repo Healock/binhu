@@ -164,7 +164,7 @@ export function resolveVenueCodeQrImageUrl(
   if (imageUrl.startsWith('/api/')) return `${normalized}${imageUrl.slice(4)}`
   return `${normalized}/${imageUrl.replace(/^\/+/, '')}`
 }
-export async function getVenueCodeQr(id: number): Promise<{ venue: VenueCodeItem; token: string; url: string; image_url?: string }> {
+export async function getVenueCodeQr(id: number): Promise<{ venue: VenueCodeItem; token: string; url: string; image_url?: string; rotation_pending?: boolean }> {
   const data = (await api.get(`/venue-codes/${id}/qrcode`)).data
   return {
     ...data,
@@ -228,6 +228,44 @@ export async function createDrinkingFormCode(): Promise<Record<string, unknown>>
 export async function updateDrinkingFormStatus(status: 'active' | 'inactive'): Promise<Record<string, unknown>> { return (await api.patch('/public-forms/drinking-report/status', { status })).data }
 export async function rotateDrinkingFormCode(): Promise<Record<string, unknown>> { return (await api.post('/public-forms/drinking-report/rotate', {})).data }
 export async function getDrinkingFormQr(): Promise<{ url: string; image_url?: string; display_name: string }> { const data = (await api.get('/public-forms/drinking-report/qrcode')).data; return { ...data, image_url: resolveVenueCodeQrImageUrl(data.image_url) } }
+export type CustomQrFieldType = 'text' | 'textarea' | 'number' | 'single' | 'multiple' | 'date'
+export interface CustomQrField {
+  id: string
+  label: string
+  type: CustomQrFieldType
+  help: string
+  required: boolean
+  options: string[]
+}
+export interface CustomQrSchema { title: string; description: string; fields: CustomQrField[] }
+export interface CustomQrFormInfo { id: number; revision: number; published_version: number | null; enabled: boolean }
+export interface CustomQrSubmission { id: number; version: number; submitted_at: string }
+export type CustomQrSubmissionDetail = CustomQrSubmission & { schema: CustomQrSchema; answers: Record<string, string | string[]> }
+
+const customQrFormsPath = '/custom-qr-forms'
+export const customQrFormsApi = {
+  async list(page: number): Promise<{ data: (CustomQrFormInfo & { title: string })[]; total: number }> {
+    return (await api.get(customQrFormsPath, { params: { page } })).data
+  },
+  async get(id: number): Promise<CustomQrFormInfo & { draft: CustomQrSchema }> {
+    return (await api.get(`${customQrFormsPath}/${id}`)).data
+  },
+  async create(draft: CustomQrSchema) { await api.post(customQrFormsPath, draft) },
+  async edit(id: number, revision: number, draft: CustomQrSchema) { await api.put(`${customQrFormsPath}/${id}`, { revision, draft }) },
+  async changeState(id: number, revision: number, action: 'publish' | 'disable') {
+    await api.post(`${customQrFormsPath}/${id}/${action}`, { revision })
+  },
+  async qr(id: number): Promise<{ url: string; image_url: string }> {
+    return (await api.get(`${customQrFormsPath}/${id}/qrcode`)).data
+  },
+  async submissions(id: number, page: number): Promise<{ data: CustomQrSubmission[]; total: number }> {
+    return (await api.get(`${customQrFormsPath}/${id}/submissions`, { params: { page } })).data
+  },
+  async submission(id: number, submission: number): Promise<CustomQrSubmissionDetail> {
+    return (await api.get(`${customQrFormsPath}/${id}/submissions/${submission}`)).data
+  },
+}
+
 export async function listDrinkingReports(params: Record<string, unknown> = {}): Promise<{ data: DrinkingReport[]; total: number; page: number; page_size: number }> { return (await api.get('/drinking-reports', { params })).data }
 export async function getDrinkingReport(id: number): Promise<DrinkingReport & { notes: string; reporter_signature: unknown[]; leader_signature: unknown[] }> { return (await api.get(`/drinking-reports/${id}`)).data }
 export async function exportDrinkingReportPdf(id: number): Promise<Blob> { return (await api.get(`/drinking-reports/${id}/pdf`, { responseType: 'blob' })).data }
