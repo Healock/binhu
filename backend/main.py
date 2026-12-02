@@ -89,6 +89,7 @@ from services.external_acquisition_scheduler import (
     stop_external_acquisition_scheduler,
 )
 from routers.external_acquisition import router as external_acquisition_router
+from routers.custom_qr_forms import admin_router as custom_qr_admin_router, router as custom_qr_public_router
 from routers.venue_codes import router as venue_public_router, admin_router as venue_admin_router
 from services.presence import run_presence_cleanup_scheduler
 from services.residence_status_scan import run_residence_lookup_scheduler
@@ -302,7 +303,7 @@ async def performance_metrics_middleware(request, call_next):
 async def diagnostic_incident_middleware(request, call_next):
     """记录失败现场，不读取业务正文，也不阻塞原请求。"""
     ignored = request.url.path.startswith((
-        "/api/health", "/api/admin/diagnostic", "/api/auth/login",
+        "/api/health", "/api/admin/diagnostic", "/api/auth/login", "/api/public/custom-form",
     ))
     try:
         response = await call_next(request)
@@ -396,6 +397,8 @@ app.include_router(qmf_source_router, dependencies=community_police_dep)
 app.include_router(external_acquisition_router, dependencies=community_police_dep)
 app.include_router(venue_admin_router, dependencies=community_police_dep)
 app.include_router(venue_public_router)
+app.include_router(custom_qr_admin_router, dependencies=community_police_dep)
+app.include_router(custom_qr_public_router)
 
 # 用户管理路由（超管专用，dependencies 在路由内 Depends(require_super_admin)）
 app.include_router(users_router, dependencies=platform_admin_dep)

@@ -780,6 +780,42 @@ async def ensure_registry_schema(cur) -> None:
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """)
     await cur.execute("""
+        CREATE TABLE IF NOT EXISTS _custom_qr_forms (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(100) NOT NULL,
+            draft_json JSON NOT NULL,
+            revision INT UNSIGNED NOT NULL DEFAULT 1,
+            published_version INT UNSIGNED DEFAULT NULL,
+            enabled BOOLEAN NOT NULL DEFAULT FALSE,
+            token_hmac CHAR(64) NOT NULL,
+            encrypted_token TEXT NOT NULL,
+            created_by BIGINT NOT NULL,
+            UNIQUE KEY uk_custom_qr_token (token_hmac)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """)
+    await cur.execute("""
+        CREATE TABLE IF NOT EXISTS _custom_qr_form_versions (
+            form_id BIGINT NOT NULL,
+            version INT UNSIGNED NOT NULL,
+            schema_json JSON NOT NULL,
+            published_by BIGINT NOT NULL,
+            published_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (form_id,version)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """)
+    await cur.execute("""
+        CREATE TABLE IF NOT EXISTS _custom_qr_form_submissions (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            form_id BIGINT NOT NULL,
+            version INT UNSIGNED NOT NULL,
+            submission_key CHAR(32) NOT NULL,
+            encrypted_answers MEDIUMTEXT NOT NULL,
+            submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uk_custom_qr_submission (form_id,submission_key),
+            INDEX idx_custom_qr_submission_page (form_id,id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """)
+    await cur.execute("""
         CREATE TABLE IF NOT EXISTS _venue_codes (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,
             name VARCHAR(200) NOT NULL,

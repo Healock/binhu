@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>扫码填报</title>
+  <script src="./custom-form/form.js" defer></script>
+  <link rel="stylesheet" href="./custom-form/style.css">
+</head>
+<body>
+  <main>
+    <header><h1 id="title">扫码填报</h1><p id="description" hidden></p></header>
+    <p id="status" role="status" aria-live="polite">正在加载表单…</p>
+    <button id="refresh" type="button" hidden>重新加载表单</button>
+    <form id="form" hidden novalidate>
+      <div id="fields"></div>
+      <button id="submit" type="submit">提交</button>
+    </form>
+  </main>
+</body>
+</html>

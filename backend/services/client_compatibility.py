@@ -19,6 +19,8 @@ WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 WRITE_CHECK_EXEMPT_PATHS = {
     "/api/app/bootstrap",
     "/api/auth/logout",
+    "/api/public/custom-form/schema",
+    "/api/public/custom-form/submit",
 }
 
 _SEMVER_PATTERN = re.compile(
