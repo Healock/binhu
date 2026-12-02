@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Checkbox, Descriptions, Dropdown, Form, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from 'antd'
+import { Alert, Button, Checkbox, ConfigProvider, Descriptions, Dropdown, Form, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from 'antd'
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons'
 import { apiErrorMessage, customQrFormsApi, type CustomQrFieldType, type CustomQrFormInfo, type CustomQrSchema, type CustomQrSubmission, type CustomQrSubmissionDetail } from '../api/client'
 import AppTable from '../components/AppTable'
@@ -14,6 +14,8 @@ const fieldTypes: { label: string; value: CustomQrFieldType }[] = [
   { label: '数字', value: 'number' }, { label: '单选', value: 'single' },
   { label: '多选', value: 'multiple' }, { label: '日期', value: 'date' },
 ]
+const editorModalStyles = { body: { maxHeight: 'calc(100dvh - 176px)', overflowY: 'auto' as const, padding: 2 } }
+const editorFormTheme = { components: { Form: { itemMarginBottom: 0 } } }
 const emptySchema: CustomQrSchema = { title: '', description: '', fields: [] }
 const isChoice = (type: CustomQrFieldType) => type === 'single' || type === 'multiple'
 const splitOptions = (value = '') => value.split(/\r?\n/).map(option => option.trim()).filter(Boolean)
@@ -76,16 +78,16 @@ function FormEditor({ value, onClose, onSaved }: { value: (CustomQrFormInfo & { 
       setSaving(false)
     }
   }
-  return <Modal open title={value ? '编辑表单草稿' : '新建自定义表单'} width={840} onCancel={saving ? undefined : onClose} maskClosable={false}
+  return <Modal open title={value ? '编辑表单草稿' : '新建自定义表单'} width={840} centered styles={editorModalStyles} onCancel={saving ? undefined : onClose} maskClosable={false}
     footer={<Space wrap><Button disabled={saving} onClick={() => setPreview(toSchema(form.getFieldsValue(true)))}>预览草稿</Button>
       <Button onClick={onClose} disabled={saving}>取消</Button><Button type="primary" loading={saving} onClick={() => form.submit()}>保存草稿</Button></Space>}>
-    <div className="grid gap-4">
-      <Form form={form} layout="vertical" initialValues={initialValues} disabled={saving} onFinish={save}>
+    <ConfigProvider theme={editorFormTheme}>
+      <Form className="grid gap-4" form={form} layout="vertical" initialValues={initialValues} disabled={saving} onFinish={save}>
         <Form.Item name="title" label="表单标题" rules={[{ required: true, whitespace: true, message: '请输入表单标题' }]}><Input maxLength={100} /></Form.Item>
         <Form.Item name="description" label={<Space size={4}>表单说明<FieldHint label="草稿与发布说明" text="发布后扫码用户才会看到修改。只收集业务必需的信息。" /></Space>}><Input.TextArea rows={2} maxLength={1000} /></Form.Item>
         <Form.List name="fields">
           {(fields, { add, move, remove }) => <section className="grid gap-4" aria-label="表单字段">
-            {fields.map((field, index) => <section key={field.key} className="grid min-w-0 gap-3 rounded-[20px] border border-[var(--app-border)] p-3 [&_.ant-form-item]:mb-0">
+            {fields.map((field, index) => <section key={field.key} className="grid min-w-0 gap-3 rounded-[20px] border border-[var(--app-border)] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Typography.Text strong>字段 {index + 1}</Typography.Text>
                 <Space wrap>
@@ -109,7 +111,7 @@ function FormEditor({ value, onClose, onSaved }: { value: (CustomQrFormInfo & { 
                   } }]}><Input.TextArea rows={3} maxLength={2430} placeholder="每行输入一个选项" /></Form.Item>
                 )}
               </Form.Item>
-              <Form.Item name={[field.name, 'required']} label="必填" valuePropName="checked" style={{ marginBottom: 0 }}><Switch aria-label={`字段 ${index + 1} 必填`} /></Form.Item>
+              <Form.Item name={[field.name, 'required']} label="必填" layout="horizontal" valuePropName="checked"><Switch aria-label={`字段 ${index + 1} 必填`} /></Form.Item>
             </section>)}
             <div><Button icon={<PlusOutlined />} disabled={saving || fields.length >= 30} onClick={() => {
               const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('')
@@ -118,8 +120,8 @@ function FormEditor({ value, onClose, onSaved }: { value: (CustomQrFormInfo & { 
           </section>}
         </Form.List>
       </Form>
-    </div>
-    <Modal open={!!preview} title="扫码页面预览" width={540} footer={null} onCancel={() => setPreview(null)} destroyOnHidden>
+    </ConfigProvider>
+    <Modal open={!!preview} title="扫码页面预览" width={540} centered styles={editorModalStyles} footer={null} onCancel={() => setPreview(null)} destroyOnHidden>
       {preview && <DraftPreview schema={preview} />}
     </Modal>
   </Modal>

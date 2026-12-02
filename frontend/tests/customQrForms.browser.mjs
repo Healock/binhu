@@ -106,6 +106,13 @@ try {
   await admin.getByPlaceholder('每行输入一个选项').fill('甲\n乙')
   await admin.getByRole('switch', { name: '字段 2 必填' }).click()
   await admin.getByRole('button', { name: '上移字段 2' }).click()
+  for (const [width, height] of [[1024, 640], [390, 844]]) {
+    await admin.setViewportSize({ width, height })
+    const save = await admin.getByRole('button', { name: '保存草稿' }).boundingBox()
+    const editor = await admin.getByRole('dialog', { name: '新建自定义表单' }).boundingBox()
+    assert(save && editor && editor.y >= 0 && save.y + save.height <= height, '编辑器操作区应留在当前视口')
+  }
+  await admin.setViewportSize({ width: 1280, height: 720 })
   await admin.getByRole('button', { name: '预览草稿' }).click()
   await admin.getByRole('checkbox', { name: '甲' }).waitFor()
   await admin.getByRole('dialog', { name: '扫码页面预览' }).getByRole('button', { name: /close/i }).click()
