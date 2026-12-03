@@ -829,7 +829,6 @@ export default function WorkLog() {
               value={populationCoefficient}
               onChange={value => setPopulationCoefficient(value ?? 10)}
             />
-            <div className="mt-1 text-xs text-slate-500">按当前账号记忆，默认 10</div>
           </div>
           <Button
             type="primary"
@@ -908,7 +907,6 @@ export default function WorkLog() {
       <Panel
         className="mb-4"
         title="工作日志"
-        description="创建当日日报草稿，确认系统取数和人工内容后导出 PDF"
         extra={(
           <Button
             icon={<FolderOpenOutlined />}

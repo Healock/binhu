@@ -106,15 +106,27 @@ export default function Login() {
       <section
         className="login-brand-panel"
         style={{ backgroundImage: `url(${loginBlueGrid})` }}
-        aria-hidden="true"
       >
         <img className="login-brand-panel__city" src={loginSilkCity} alt="" aria-hidden="true" />
 
         <div className="login-brand-panel__agency">
-          <span className="login-brand-panel__agency-mark">吴</span>
+          <span className="login-brand-panel__agency-mark" aria-hidden="true">吴</span>
           <span>吴江公安</span>
         </div>
 
+        <div className="login-brand-panel__message">
+          <div className="login-brand-panel__location" lang="en">SUZHOU WUJIANG</div>
+          <p className="login-brand-panel__slogan">
+            <span>数智赋能</span>
+            <span>守护平安滨湖</span>
+          </p>
+        </div>
+
+        <div className="login-brand-panel__values">
+          <span>智慧</span>
+          <span>协同</span>
+          <span>高效</span>
+        </div>
       </section>
 
       <main className="login-form-panel">

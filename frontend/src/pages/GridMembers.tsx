@@ -433,7 +433,7 @@ export default function GridMembers() {
 
       {canManageAttendance && <Panel
         title="双休日排班检查"
-        description="只检查所选区间内截至今天已经发生、但仍未完成的双休日排班"
+        help="只检查截至今天尚未完成的双休日排班。"
       >
         <div className="flex flex-col gap-3">
           <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center">

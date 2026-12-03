@@ -20,7 +20,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import AppTable from '../components/AppTable'
 import DataOverview from '../components/DataOverview'
 import SummaryReportConfigButton from '../components/SummaryReportConfigButton'
-import { EmptyState, PageHeader, Panel } from '../components/ui'
+import { EmptyState, HelpHint, PageHeader, Panel } from '../components/ui'
 import {
   formatDateInTimezone,
   formatUTCTime,
@@ -453,6 +453,10 @@ export default function Dashboard() {
     },
   ]
 
+  const failedMonitorReads = txdocsOverview?.failed_reads_in_range ?? 0
+  const failedMonitorReadsMessage = failedMonitorReads > 0 ? `所选日期内读取失败 ${failedMonitorReads} 次` : undefined
+  const monitorWarning = txdocsOverviewError
+    || (txdocsOverview?.status !== 'healthy' ? txdocsOverview?.message : undefined)
   const incompleteMonitorDates = incompleteTxDocsDates(
     txdocsOverview?.daily_read_coverage || [],
   )
@@ -472,6 +476,9 @@ export default function Dashboard() {
         <Panel
           title="在线数据概览"
           description={`${reportType}，${startDate} 至 ${endDate}`}
+          help={isRange
+            ? '同一任务在所选区间只计一次，按区间结束时的状态归类。'
+            : '单日汇总包含结转、当天新增和变更的任务。'}
         >
           {overviewError && (
             <Alert
@@ -483,11 +490,8 @@ export default function Dashboard() {
           )}
           <DataOverview
             loading={overviewLoading}
-            rangeTitle="可用日报日期范围"
+            rangeTitle="可用汇总日期"
             rangeValue={availableRange}
-            rangeDescription={overview?.available_data_days
-              ? `共 ${overview.available_data_days} 个可用日期；当前选中 ${overview.selected_data_days} 天`
-              : '生成本地日报后，这里会显示可用范围'}
             metrics={[
               { key: 'total', title: '任务总数', value: overview?.total_tasks || 0, suffix: '条', help: '所选区间内同一业务任务去重后的数量' },
               { key: 'carryover', title: '结转数据', value: overview?.carryover_tasks || 0, suffix: '条', help: '进入所选区间时已经存在、尚未完成的任务；点击查看明细', valueStyle: { color: '#d97706' }, onClick: () => void loadOverviewDetails('carryover') },
@@ -503,14 +507,15 @@ export default function Dashboard() {
       {isImplemented && (txdocsOverview?.enabled || txdocsOverviewError || user?.role === 'super_admin') && (
         <Panel
           title="外部腾讯表监控"
-          description="独立只读统计；不导入平台任务，不参与核查完成率，也不向腾讯表回写"
+          help="独立只读统计。不导入平台任务，不参与核查完成率，也不向腾讯表回写。首轮读取只建立基线。"
         >
           <div className="grid gap-3">
-            {(txdocsOverviewError || (txdocsOverview && txdocsOverview.status !== 'healthy')) && (
+            {(monitorWarning || failedMonitorReadsMessage) && (
               <Alert
-                type={txdocsOverview?.status === 'error' ? 'warning' : 'info'}
+                type={txdocsOverviewError || txdocsOverview?.status === 'error' || failedMonitorReads > 0 ? 'warning' : 'info'}
                 showIcon
-                message={txdocsOverviewError || txdocsOverview?.message}
+                message={monitorWarning || failedMonitorReadsMessage}
+                description={monitorWarning ? failedMonitorReadsMessage : undefined}
               />
             )}
             {txdocsOverview && (
@@ -520,7 +525,6 @@ export default function Dashboard() {
                 rangeValue={txdocsOverview.last_success_at
                   ? formatUTCTime(txdocsOverview.last_success_at, systemTimezone)
                   : '尚未建立成功快照'}
-                rangeDescription={`${startDate} 至 ${endDate} 成功读取 ${txdocsOverview.successful_reads} 次，失败 ${txdocsOverview.failed_reads_in_range ?? 0} 次；首轮只建立基线`}
                 metrics={[
                   { key: 'txdocs-current', title: '当前快照行数', value: txdocsOverview.current_rows, suffix: '条', help: '当前最新成功读取的外部行数，不代表所选区间内出现过的全部任务' },
                   { key: 'txdocs-added', title: '外部新增', value: txdocsOverview.added_rows, suffix: '次', help: '所选日期内，各轮读取相对上一成功快照累计的新出现次数' },
@@ -539,11 +543,11 @@ export default function Dashboard() {
                     description="这些日期未覆盖本次汇总所选的全部监控目标；聚合快照不能补回未成功读取期间的明细。"
                   />
                 )}
-                <div className="grid gap-1">
-                  <h3 className="text-sm font-semibold text-[var(--app-text-strong)]">每日外部快照（按社区）</h3>
-                  <p className="text-xs leading-5 text-[var(--app-text-secondary)]">
-                    每个目标每天取最后一次成功读取，展示已留存的聚合数量；不包含外部原始任务行。
-                  </p>
+                <div className="flex flex-wrap items-center gap-1">
+                  <h3 className="text-sm font-semibold text-[var(--app-text-strong)]">每日社区快照</h3>
+                  <HelpHint label="每日社区快照说明">
+                    每个监控目标每天以最后一次成功读取为准，按社区显示行数。
+                  </HelpHint>
                 </div>
                 <AppTable<TxDocsDailyCommunitySnapshot>
                   rowKey={(row) => `${row.observed_at}:${row.target_id}:${row.parser_type}:${row.community}`}
@@ -715,13 +719,6 @@ export default function Dashboard() {
             </span>
           )}
         </div>
-        <div className="border-t border-slate-100 px-5 py-2.5 text-xs leading-5 text-slate-500">
-          {isRange ? (
-            <p>区间内同一任务只计算一次，并按区间结束时的状态归类。</p>
-          ) : (
-            <p>单日数据总数包含前期未完成任务和当天新增、变更的任务；日报由本地业务数据生成。</p>
-          )}
-        </div>
       </section>
 
       {report.scope_message && (
@@ -766,7 +763,6 @@ export default function Dashboard() {
               title={currentRows => (
                 <h3 className="text-sm font-semibold text-gray-700">
                   {inspectorTitle}（{currentRows.length} 人）
-                  {isRange && <span className="text-gray-400 font-normal ml-2">{rangeInfo?.start} 至 {rangeInfo?.end} 聚合</span>}
                 </h3>
               )}
             />
@@ -788,7 +784,6 @@ export default function Dashboard() {
               title={currentRows => (
                 <h3 className="text-sm font-semibold text-gray-700">
                   {communityTitle}（{currentRows.length} 个社区）
-                  {isRange && <span className="text-gray-400 font-normal ml-2">{rangeInfo?.start} 至 {rangeInfo?.end} 聚合</span>}
                 </h3>
               )}
             />

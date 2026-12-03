@@ -719,7 +719,7 @@ export default function SystemSettings() {
 
       <Panel
         title="登录安全"
-        description="连续一段时间没有点击、触摸、键盘、滚轮或页面跳转操作后自动下线"
+        help="无操作达到设定时长后自动退出，退出前 2 分钟提醒。可设 5 分钟至 24 小时。"
       >
         <div className="flex flex-col gap-4">
           <div className="settings-field">
@@ -734,9 +734,6 @@ export default function SystemSettings() {
               addonAfter="分钟"
               className="w-56"
             />
-            <p className="settings-field__hint text-xs text-slate-500">
-              可设置 5 分钟至 24 小时；到期前 2 分钟会弹出提醒。
-            </p>
           </div>
           <div className="flex justify-end">
             <Button
@@ -760,7 +757,7 @@ export default function SystemSettings() {
 
       <Panel
         title="岗位范围"
-        description="配置参与走访汇总和双休日备勤的岗位；在线汇总固定统计有社区部门的组长和组员"
+        help="在线汇总固定统计有有效社区部门的组长和组员，自购房汇总固定统计自购房岗位。"
       >
         <div className="flex flex-col gap-5">
           <div className="grid gap-5 md:grid-cols-2">
@@ -799,12 +796,6 @@ export default function SystemSettings() {
               />
             </div>
           </div>
-          <Alert
-            type="info"
-            showIcon
-            message="在线汇总口径已固定"
-            description="在线数据只统计人员管理中有有效社区部门的组长和组员。出租房走访和双休日备勤仍可分别配置；自购房汇总固定统计“自购房”岗位。"
-          />
           <div className="flex justify-end">
             <Button
               type="primary"
@@ -829,15 +820,12 @@ export default function SystemSettings() {
         </div>
       </Panel>
 
-      <Panel title="系统时间" description="设置系统时间在页面上的显示方式">
+      <Panel title="系统时间">
         <div className="flex flex-col gap-4">
           <div>
             <label className="mb-1.5 block text-sm font-medium text-slate-700">
               系统时区
             </label>
-            <p className="mb-2 text-xs text-slate-500">
-              数据库保存 UTC 标准时间，页面按照这里选择的时区显示。
-            </p>
             <Select
               value={timezone}
               onChange={setTimezone}

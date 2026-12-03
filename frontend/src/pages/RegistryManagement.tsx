@@ -1051,8 +1051,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
   const toolbarNotice = tab === 'issues' ? <Alert
     type="info"
     showIcon
-    message="这里展示来源数据中需要在居住证系统修正的房屋"
-    description="平台不会直接修改居住证系统。请根据“问题字段与错误值”和原因，到居住证系统更新正确内容；再次导入最新数据后即可重新核对。"
+    message="请到居住证系统修正问题字段，再导入最新数据。"
   /> : undefined
 
   const clearPropertyFilters = () => {

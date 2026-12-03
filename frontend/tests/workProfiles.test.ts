@@ -214,7 +214,8 @@ test('登录页使用公安平台品牌文案和分层视觉素材', () => {
     new URL('../src/pages/Login.tsx', import.meta.url),
     'utf8',
   )
-  assert.doesNotMatch(source, /守护平安滨湖|请使用平台账号进入系统/)
+  assert.match(source, /数智赋能[\s\S]*守护平安滨湖/)
+  assert.doesNotMatch(source, /请使用平台账号进入系统/)
   assert.match(source, /滨湖公安智慧平台/)
   assert.match(source, /loginBlueGrid/)
   assert.match(source, /loginSilkCity/)

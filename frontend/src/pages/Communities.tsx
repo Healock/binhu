@@ -19,7 +19,7 @@ import {
 } from '../api/client'
 import { normalizeQmfCommunityCodeInput } from '../utils/qmfRegistration'
 import AppTable from '../components/AppTable'
-import { EmptyState, ListToolbar, LoadingState, PageHeader } from '../components/ui'
+import { EmptyState, HelpHint, ListToolbar, LoadingState, PageHeader } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
 
 export default function Communities() {
@@ -340,10 +340,10 @@ export default function Communities() {
       />
 
       <section className="app-card app-card--padded">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1">
             <h2 className="text-base font-semibold text-[var(--app-text-strong)]">片区设置</h2>
-            <p className="mt-1 text-sm text-[var(--app-text-secondary)]">一个社区只能属于一个片区；同一片区可以配置多位片长。</p>
+            <HelpHint label="片区设置说明">每个社区只属一个片区，片区可设多位片长。</HelpHint>
           </div>
           {canManage && <Button icon={<PlusOutlined />} onClick={() => openAreaEditor()}>添加片区</Button>}
         </div>
@@ -452,7 +452,6 @@ export default function Communities() {
           </div>
         </>
       )}
-      <p className="text-xs text-slate-500">人员数量会根据“人员管理”中的社区部门自动统计，无需手动填写。</p>
 
       {canManage && <Modal
         open={Boolean(editingCommunity)}

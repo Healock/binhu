@@ -41,7 +41,7 @@ export default function SettingsLayout() {
 
   return (
     <div className="app-page min-w-0">
-      <PageHeader title="系统设置" description="管理平台运行参数和个人显示习惯" />
+      <PageHeader title="系统设置" />
 
       <div className="lg:flex lg:items-start lg:gap-6">
         <aside className="hidden w-52 shrink-0 lg:block">

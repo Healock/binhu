@@ -16,7 +16,6 @@ export interface DataOverviewMetric {
 interface DataOverviewProps {
   rangeTitle?: string
   rangeValue?: ReactNode
-  rangeDescription?: ReactNode
   metrics: DataOverviewMetric[]
   loading?: boolean
 }
@@ -24,7 +23,6 @@ interface DataOverviewProps {
 export default function DataOverview({
   rangeTitle,
   rangeValue,
-  rangeDescription,
   metrics,
   loading = false,
 }: DataOverviewProps) {
@@ -43,16 +41,9 @@ export default function DataOverview({
           {loading ? (
             <Skeleton className="mt-1.5" active paragraph={false} />
           ) : (
-            <>
-              <div className="mt-1.5 text-base font-semibold text-slate-900 sm:text-lg">
-                {rangeValue}
-              </div>
-              {rangeDescription && (
-                <div className="mt-1 text-xs text-slate-500">
-                  {rangeDescription}
-                </div>
-              )}
-            </>
+            <div className="mt-1.5 text-base font-semibold text-slate-900 sm:text-lg">
+              {rangeValue}
+            </div>
           )}
         </div>
       )}

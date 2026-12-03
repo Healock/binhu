@@ -46,9 +46,9 @@ export default function DataUploadCenter() {
         <CodeSummaryWorkbookImport source="peace" />
         <CodeSummaryWorkbookImport source="manager" />
       </>}
-      {canManageAnalysis && <Panel title="结构化研判结果" description="导入平台导出的待研判工作簿，服务端会逐行核对任务状态与版本。"><Button onClick={() => setSearchParams({ tab: 'files', panel: 'analysis' })}>导入研判结果</Button></Panel>}
-      {canManageCertificates && <Panel title="房屋档案导入" description="户号表预览、告知书关联确认和问题核查使用档案导入权限。"><Button type="primary" onClick={() => setSearchParams({ tab: 'files', panel: 'registry' })}>打开房屋档案导入</Button></Panel>}
-      {canManageProperties && <Panel title="小区标注工作簿" description="导入标注建议后逐项确认；地址和社区原值不会被工作簿修改。"><PropertyAnnotationImport onChanged={async () => undefined} /></Panel>}
+      {canManageAnalysis && <Panel title="研判结果" help="使用平台导出的待研判工作簿。导入时会核对每条任务的状态和版本。"><Button onClick={() => setSearchParams({ tab: 'files', panel: 'analysis' })}>导入研判结果</Button></Panel>}
+      {canManageCertificates && <Panel title="房屋档案导入"><Button type="primary" onClick={() => setSearchParams({ tab: 'files', panel: 'registry' })}>打开房屋档案导入</Button></Panel>}
+      {canManageProperties && <Panel title="小区标注工作簿" help="逐项确认标注建议，原始地址和社区保持不变。"><PropertyAnnotationImport onChanged={async () => undefined} /></Panel>}
     </div>}
   </div>
 }

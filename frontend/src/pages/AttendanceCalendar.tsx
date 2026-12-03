@@ -433,7 +433,7 @@ export default function AttendanceCalendar() {
     <div ref={root} className="attendance-page">
       <PageHeader
         title="出勤日历"
-        description="工作安排与请假，不代表实际打卡。"
+        help="日历显示排班和请假，不记录打卡。"
         actions={
           <>
             {editable && (

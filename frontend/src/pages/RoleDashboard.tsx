@@ -143,7 +143,7 @@ function ContributionPanel({ data }: { data: RoleDashboardData }) {
     <>
       <Panel
         title="近 7 日个人贡献"
-        description="只统计平台记录的实际工作，不包含浏览、查询等普通操作"
+        help="只统计平台记录的实际工作，不计浏览和查询。"
         extra={<Button type="link" onClick={() => navigate(`/people/${data.contribution.profile_user_id}`, { state: { returnTo: '/', returnLabel: '返回仪表盘' } })}>完整个人资料</Button>}
       >
         <MetricGrid>
@@ -365,7 +365,7 @@ function ManagementOverview({ data }: { data: RoleDashboardData }) {
   if (!management) return null
   const refreshOk = ['success', 'completed'].includes(management.sync.status)
   return (
-    <Panel title="管理提醒" description="只显示当前账号有权限查看的管理状态">
+    <Panel title="管理提醒">
       <MetricGrid>
         <DashboardCard label="任务刷新" value={refreshOk ? '正常' : management.sync.status || '空闲'} tone={refreshOk ? 'green' : 'amber'} />
         <DashboardCard label="业务数据源" value="本地任务池" tone="green" />

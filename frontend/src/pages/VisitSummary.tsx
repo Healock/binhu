@@ -375,7 +375,7 @@ export default function VisitSummary() {
 
       <Panel
         title="数据库覆盖情况"
-        description="用于判断下次需要补充或更新哪个日期的数据"
+        help="重复导入的走访记录会自动去重。"
         extra={
           <Button
             icon={<CalendarOutlined />}
@@ -399,7 +399,6 @@ export default function VisitSummary() {
               end={coverage?.end_date || null}
             />
           )}
-          rangeDescription="重复区间导入会自动合并去重"
           metrics={[
             {
               key: 'data-days',
@@ -434,7 +433,7 @@ export default function VisitSummary() {
 
       <Panel
         title="走访数据汇总"
-        description="按入户业务日期统计；社区使用走访记录中的实际走访社区"
+        help="按实际入户日期和走访社区统计。"
       >
         <div className="flex min-w-0 flex-col gap-2.5 md:flex-row md:items-center">
           <Select<VisitSummaryCategory>

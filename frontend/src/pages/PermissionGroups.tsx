@@ -258,7 +258,7 @@ export default function PermissionGroups() {
           <Button type="primary" onClick={saveMappings}>保存岗位默认权限</Button>
         </div>
       </Panel>
-      <Panel title="权限组" description="预设组不能删除；超级管理员组不能修改">
+      <Panel title="权限组" help="预设组不能删除；超级管理员组不能修改。">
         <AppTable columns={columns} dataSource={groups} rowKey="id" loading={loading} scroll={{ x: 850 }} />
       </Panel>
 
