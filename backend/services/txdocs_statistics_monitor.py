@@ -397,13 +397,16 @@ def canonicalize_daily_snapshot_rows(
 def build_monitor_business_buckets(
     parser_type: str,
     rows: Iterable[dict[str, Any]],
-    business_date: date,
+    business_date: date | None,
 ) -> Counter[MonitorBusinessBucket]:
-    """Classify rows using the same state rules as the local overview."""
+    """Classify workflow state and parse a dispatch date for scan buckets only."""
     parser = get_parser(parser_type)
     workflow = TASK_WORKFLOWS.get(parser_type)
     result: Counter[MonitorBusinessBucket] = Counter()
-    fallback = datetime.combine(business_date, datetime.min.time())
+    fallback = (
+        datetime.combine(business_date, datetime.min.time())
+        if business_date is not None else None
+    )
     for source_row in rows:
         raw_values = source_row.get("values", source_row)
         normalized = parser.normalize_source_row(
@@ -430,8 +433,10 @@ def build_monitor_business_buckets(
             dispatch_fields = list(dict.fromkeys(
                 field for field in dispatch_fields if field in normalized
             ))
-            parsed = parse_dispatch_time(normalized, dispatch_fields, fallback)
-            dispatch_date = parsed.date() if parsed else business_date
+            dispatch_date = (
+                parse_dispatch_time(normalized, dispatch_fields, fallback).date()
+                if fallback is not None else None
+            )
         if workflow is None:
             unable_to_verify = False
         result[MonitorBusinessBucket(
@@ -444,67 +449,61 @@ def build_monitor_business_buckets(
     return result
 
 
-def aggregate_retained_monitor_rows(
+MonitorTaskKey = tuple[int, str, str]
+MonitorReportRow = tuple[MonitorTaskKey, str | bytes | dict[str, Any], int, bool]
+
+
+def aggregate_monitor_window_rows(
     parser_type: str,
-    row_values: Iterable[tuple[Any, Any]],
-    start_date: str,
-    end_date: str,
+    rows: Iterable[MonitorReportRow],
     alias_lookup: dict[str, str],
     allowed_communities: set[str] | None,
-    inspector: str | None = None,
+    inspector: str | None,
     *,
-    completed_task_keys: set[tuple[int, str, str]] | None = None,
+    completed_task_keys: set[MonitorTaskKey],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, dict[str, Any]]]]:
-    """Adapt retained external rows to the shared online-summary algorithm."""
+    """Aggregate opening work and tasks observed during the period by identity."""
+    opening: dict[MonitorTaskKey, Counter[MonitorBusinessBucket]] = defaultdict(Counter)
+    period: dict[MonitorTaskKey, Counter[MonitorBusinessBucket]] = defaultdict(Counter)
+    for task_key, values_json, row_count, is_opening in rows:
+        values = values_json if isinstance(values_json, dict) else json.loads(values_json)
+        if not isinstance(values, dict) or row_count < 1:
+            continue
+        snapshot = opening if is_opening else period
+        for bucket, count in build_monitor_business_buckets(
+            parser_type, [{"values": values}], business_date=None,
+        ).items():
+            snapshot[task_key][bucket] += row_count * count
+
     facts: list[dict[str, Any]] = []
     inspector_filter = _normalize_checker_name(inspector)
-    fallback_date = date.fromisoformat(end_date)
-    completed_keys = completed_task_keys or set()
-    for row in row_values:
-        values_json, row_count = row[:2]
-        task_key = row[2] if len(row) > 2 else None
-        if isinstance(values_json, dict):
-            values = values_json
-        elif isinstance(values_json, bytes):
-            values = json.loads(values_json.decode("utf-8"))
+    for task_key in opening.keys() | period.keys():
+        opening_buckets = opening.get(task_key)
+        if opening_buckets is not None:
+            pending = Counter({
+                bucket: count for bucket, count in opening_buckets.items()
+                if bucket.task_state != "completed"
+            })
+            if not pending:
+                continue
+            latest_buckets = period.get(task_key, pending)
         else:
-            values = json.loads(str(values_json))
-        if not isinstance(values, dict):
-            continue
-        count = max(0, int(row_count or 0))
-        for bucket, bucket_count in build_monitor_business_buckets(
-            parser_type, [{"values": values}], fallback_date
-        ).items():
-            community = canonical_monitor_community(
-                bucket.community, alias_lookup
-            )
+            latest_buckets = period[task_key]
+        for bucket, count in latest_buckets.items():
+            community = canonical_monitor_community(bucket.community, alias_lookup)
             if allowed_communities is not None and community not in allowed_communities:
                 continue
             checker = _normalize_checker_name(bucket.checker_name)
             if inspector_filter and checker != inspector_filter:
                 continue
-            amount = count * bucket_count
-            dispatch_text = bucket.dispatch_date.isoformat()
-            completed_in_range = (
-                bucket.task_state == "completed"
-                if completed_task_keys is None
-                else bool(task_key and task_key in completed_keys)
-            )
-            if (
-                bucket.task_state == "completed"
-                and dispatch_text < start_date
-                and not completed_in_range
-            ):
-                continue
             facts.append({
                 "community": community,
                 "checker": checker,
                 "state": bucket.task_state,
-                "count": amount,
-                "carryover": bool(dispatch_text and dispatch_text < start_date),
-                "new": start_date <= dispatch_text <= end_date,
-                "changed": False,
-                "completed_in_range": completed_in_range,
+                "count": count,
+                "carryover": opening_buckets is not None,
+                "new": opening_buckets is None,
+                "completed_in_range": task_key in completed_task_keys,
                 "unable_to_verify": bucket.unable_to_verify,
             })
     return aggregate_summary_task_facts(facts, source="txdocs_readonly")
@@ -1746,9 +1745,9 @@ async def get_txdocs_business_overlay(
 ) -> dict[str, Any]:
     """Return retained external task counts for overlaying local statistics.
 
-    Each task uses its latest successfully observed row at or before
-    ``end_date``. A later full read that omits a task does not erase the last
-    known source row, matching local task retention semantics.
+    The latest successful snapshot before the period establishes opening work
+    per source. Latest in-period rows and completion transitions survive
+    subsequent removal from the source.
     """
     result = {
         "available": False,
@@ -1777,13 +1776,11 @@ async def get_txdocs_business_overlay(
     from database import db_manager
 
     type_marks = ", ".join(["%s"] * len(valid_types))
-    row_source_clause = ""
     run_source_clause = ""
     community_source_clause = ""
     source_params: list[int] = []
     if source_ids is not None:
         source_marks = ", ".join(["%s"] * len(source_ids))
-        row_source_clause = f" AND run_row.source_id IN ({source_marks})"
         run_source_clause = f" AND source_run.spreadsheet_id IN ({source_marks})"
         community_source_clause = f" AND run.spreadsheet_id IN ({source_marks})"
         source_params = source_ids
@@ -1863,22 +1860,40 @@ async def get_txdocs_business_overlay(
             try:
                 await cur.execute(
                     f"""
-                    WITH latest_task_runs AS (
+                    WITH report_runs AS (
+                        SELECT source_run.spreadsheet_id, source_run.parser_type,
+                               MAX(source_run.id) AS run_id, 1 AS is_opening
+                        FROM _txdocs_monitor_runs source_run
+                        WHERE source_run.status='success'
+                          AND source_run.row_snapshot_version=1
+                          AND source_run.observed_date<%s
+                          AND source_run.parser_type IN ({type_marks})
+                          {run_source_clause}
+                        GROUP BY source_run.spreadsheet_id, source_run.parser_type
+                        UNION ALL
+                        SELECT source_run.spreadsheet_id, source_run.parser_type,
+                               source_run.id AS run_id, 0 AS is_opening
+                        FROM _txdocs_monitor_runs source_run
+                        WHERE source_run.status='success'
+                          AND source_run.row_snapshot_version=1
+                          AND source_run.observed_date BETWEEN %s AND %s
+                          AND source_run.parser_type IN ({type_marks})
+                          {run_source_clause}
+                    ), latest_task_runs AS (
                         SELECT run_row.source_id, run_row.parser_type,
-                               run_row.business_key_hash, MAX(run.id) AS run_id
-                        FROM _txdocs_monitor_run_rows run_row
-                        JOIN _txdocs_monitor_runs run ON run.id=run_row.run_id
-                        WHERE run.status='success'
-                          AND run.row_snapshot_version=1
-                          AND run.observed_date<=%s
-                          AND run_row.parser_type IN ({type_marks})
-                          {row_source_clause}
+                               run_row.business_key_hash, report_run.is_opening,
+                               MAX(report_run.run_id) AS run_id
+                        FROM report_runs report_run
+                        JOIN _txdocs_monitor_run_rows run_row
+                          ON run_row.run_id=report_run.run_id
+                         AND run_row.source_id=report_run.spreadsheet_id
+                         AND run_row.parser_type=report_run.parser_type
                         GROUP BY run_row.source_id, run_row.parser_type,
-                                 run_row.business_key_hash
+                                 run_row.business_key_hash, report_run.is_opening
                     )
                     SELECT run_row.source_id, run_row.parser_type,
                            run_row.business_key_hash, row_version.values_json,
-                           run_row.row_count
+                           run_row.row_count, latest.is_opening
                     FROM latest_task_runs latest
                     JOIN _txdocs_monitor_run_rows run_row
                       ON run_row.run_id=latest.run_id
@@ -1891,7 +1906,10 @@ async def get_txdocs_business_overlay(
                      AND row_version.business_key_hash=run_row.business_key_hash
                      AND row_version.content_hash=run_row.content_hash
                     """,
-                    (end_date, *valid_types, *source_params),
+                    (
+                        start_date, *valid_types, *source_params,
+                        start_date, end_date, *valid_types, *source_params,
+                    ),
                 )
                 retained_rows = await cur.fetchall()
             except Exception:
@@ -1913,7 +1931,8 @@ async def get_txdocs_business_overlay(
                                source_run.parser_type, MAX(source_run.id) AS id
                         FROM _txdocs_monitor_runs source_run
                         WHERE source_run.status='success'
-                          AND source_run.observed_date<=%s
+                          AND source_run.row_snapshot_version=0
+                          AND source_run.observed_date BETWEEN %s AND %s
                           AND source_run.parser_type IN ({type_marks})
                           {run_source_clause}
                           AND NOT EXISTS (
@@ -1934,7 +1953,7 @@ async def get_txdocs_business_overlay(
                              bucket.checker_name, bucket.dispatch_date,
                              bucket.task_state, bucket.unable_to_verify
                     """,
-                    (end_date, *valid_types, *source_params, end_date),
+                    (start_date, end_date, *valid_types, *source_params, end_date),
                 )
                 legacy_bucket_rows = await cur.fetchall()
             except Exception:
@@ -1979,16 +1998,17 @@ async def get_txdocs_business_overlay(
                 in await cur.fetchall()
             }
 
-            grouped_rows: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
-            for source_id, parser_type, business_key_hash, values_json, row_count in retained_rows:
-                grouped_rows[str(parser_type)].append((
-                    values_json, row_count,
-                    (int(source_id), str(parser_type), str(business_key_hash)),
+            grouped_rows: dict[str, list[MonitorReportRow]] = defaultdict(list)
+            for (
+                source_id, kind, business_key, values_json, row_count, is_opening,
+            ) in retained_rows:
+                task_key = (int(source_id), str(kind), str(business_key))
+                grouped_rows[task_key[1]].append((
+                    task_key, values_json, int(row_count), bool(is_opening),
                 ))
             for parser_type, rows_for_type in grouped_rows.items():
-                type_totals, type_assignees = aggregate_retained_monitor_rows(
-                    parser_type, rows_for_type, start_date, end_date,
-                    alias_lookup, allowed_communities, inspector,
+                type_totals, type_assignees = aggregate_monitor_window_rows(
+                    parser_type, rows_for_type, alias_lookup, allowed_communities, inspector,
                     completed_task_keys=completed_task_keys,
                 )
                 for community, item in type_totals.items():
@@ -2106,13 +2126,14 @@ async def get_txdocs_business_overlay(
                     FROM _txdocs_monitor_runs source_run
                     WHERE source_run.status='success'
                       AND source_run.observed_date<=%s
+                      AND (source_run.row_snapshot_version=1 OR source_run.observed_date>=%s)
                       AND source_run.parser_type IN ({type_marks})
                       {run_source_clause}
                     GROUP BY source_run.spreadsheet_id,
                              source_run.parser_type
                 ) latest ON latest.id=run.id
                 """,
-                (end_date, *valid_types, *source_params),
+                (end_date, start_date, *valid_types, *source_params),
             )
             last_success = (await cur.fetchone() or [None])[0]
     finally:

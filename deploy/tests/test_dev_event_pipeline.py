@@ -8,10 +8,11 @@ import os
 import subprocess
 import sys
 import unittest
+import uuid
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from deploy.environments.event_pipeline.runtime import (
@@ -43,7 +44,7 @@ from deploy.environments.event_pipeline.dual_track_monitor import (
     runtime_failure_detail,
     write_cycle,
 )
-from deploy.environments.event_pipeline.business_bridge import event_to_task_event
+from deploy.environments.event_pipeline.business_bridge import TASK_BACKFILL_NAMESPACE, event_to_task_event
 from deploy.environments.event_pipeline.verify import fixture, acceptance_event_ids
 from deploy.environments.event_pipeline.services.backend_outbox_relay import BackendOutboxRelay
 import hashlib
@@ -71,7 +72,7 @@ class FlinkStateContractTests(unittest.TestCase):
         client = SimpleNamespace()
         with patch.object(control.flink_submission, "FlinkRest", return_value=client), \
              patch.object(control.flink_submission, "wait_for_rest", return_value=[]):
-            resolved_client, job_id = control._active_flink_job("dev-20261114-taskreadmodel10")
+            resolved_client, job_id = control._active_flink_job("dev-20261114-taskreadmodel10", {})
 
         self.assertIs(resolved_client, client)
         self.assertIsNone(job_id)
@@ -82,7 +83,29 @@ class FlinkStateContractTests(unittest.TestCase):
         with patch.object(control.flink_submission, "FlinkRest", return_value=client), \
              patch.object(control.flink_submission, "wait_for_rest", return_value=jobs):
             with self.assertRaisesRegex(ValueError, "Dev pause found conflicting Flink jobs"):
-                control._active_flink_job("dev-20261114-taskreadmodel10")
+                control._active_flink_job("dev-20261114-taskreadmodel10", {})
+
+    def test_dev_pause_checks_additional_sinks_declared_by_the_running_candidate(self):
+        run_id = "dev-20261114-taskreadmodel10"
+        job = {"name": run_id, "state": "RUNNING", "jid": "current"}
+        details = {**job, "vertices": [
+            {"name": "Source: dev_events -> Sink: dev_revisions"},
+            {"name": "Source: dev_task_events_redis -> Sink: task-read-model-redis"},
+            {"name": "Sink: dev_task_metadata"},
+            {"name": "Sink: dev_online_source_projection"},
+        ]}
+        client = SimpleNamespace(details=Mock(return_value=details))
+        manifest = {"run_id": run_id}
+        sinks = ["dev_revisions", "dev_task_metadata", "task-read-model-redis",
+                 "dev_online_source_projection"]
+        with patch.object(control.flink_submission, "FlinkRest", return_value=client), \
+             patch.object(control.flink_submission, "wait_for_rest", return_value=[job]), \
+             patch.object(control, "_validate_flink_sql", return_value={"sinks": sinks}) as validate_sql:
+            self.assertEqual(control._active_flink_job(run_id, manifest), (client, "current"))
+            validate_sql.assert_called_once_with(manifest)
+            details["vertices"].pop()
+            with self.assertRaisesRegex(ValueError, "Dev pause runtime state mismatch"):
+                control._active_flink_job(run_id, manifest)
 
     def test_dev_pause_evidence_accepts_kafka_offset_recovery(self):
         run_id = "dev-20261114-taskreadmodel10"
@@ -127,6 +150,48 @@ class FlinkStateContractTests(unittest.TestCase):
             saved = json.loads((root / pause_id / "pause.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["recovery_mode"], "kafka_offsets")
 
+    def test_retry_pause_uses_same_canceled_job_and_retained_savepoint(self):
+        run_id = "dev-20261114-taskreadmodel10"
+        pause_id = "dev-pause-20261114-memory03"
+        job_id = "a" * 32
+        location = control.flink_submission.savepoint_target(run_id, pause_id) + "/savepoint-abc123"
+        client = Mock()
+        client.overview.return_value = [{"jid": job_id, "name": run_id, "state": "CANCELED"}]
+        identity = {"environment": "development", "project": control.PROJECT,
+                    "run_id": run_id, "pause_id": pause_id}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "pause-evidence"
+            evidence = root / pause_id
+            evidence.mkdir(parents=True)
+            started = {**identity, "phase": "savepoint", "job_id": job_id}
+            failed = {**identity, "phase": "job_stop"}
+            (evidence / "started.json").write_text(json.dumps(started), encoding="utf-8")
+            (evidence / "pause-failure.json").write_text(json.dumps(failed), encoding="utf-8")
+            metadata = SimpleNamespace(stdout=location.removeprefix("file://") + "/_metadata\n")
+            with patch.object(control, "PAUSE_EVIDENCE_ROOT", root), \
+                 patch.object(control, "measure", return_value={"run_id": run_id}), \
+                 patch.object(control, "_manifest", return_value={"run_id": run_id}), \
+                 patch.object(control.checkpoint, "measure", return_value={"ownership_verified": True}), \
+                 patch.object(control, "_active_flink_job", return_value=(client, None)), \
+                 patch.object(control, "_run_checked", return_value=metadata), \
+                 patch.object(control, "_compose_action") as compose_action, \
+                 patch.object(control, "_verify_retained_volumes"):
+                client.overview.return_value[0]["jid"] = "b" * 32
+                with self.assertRaisesRegex(ValueError, "Dev pause runtime state mismatch"):
+                    control.pause(run_id, pause_id)
+                compose_action.assert_not_called()
+                client.overview.return_value[0]["jid"] = job_id
+                result = control.pause(run_id, pause_id)
+                self.assertEqual(control._load_pause_evidence(pause_id, run_id)[1], result)
+
+            self.assertEqual(result["recovery_mode"], "savepoint")
+            self.assertEqual(result["savepoint"]["location"], location)
+            self.assertEqual(result["job_id"], job_id)
+            self.assertEqual(compose_action.call_count, 4)
+            self.assertEqual(json.loads((evidence / "pause-failure.json").read_text()), failed)
+            client.trigger_savepoint.assert_not_called()
+            client.cancel.assert_not_called()
+
     def test_dev_resume_without_savepoint_reuses_kafka_offsets(self):
         run_id = "dev-20261114-taskreadmodel10"
         pause_id = "dev-pause-20261114-memory04"
@@ -143,21 +208,30 @@ class FlinkStateContractTests(unittest.TestCase):
                 "recovery_mode": "kafka_offsets", "savepoint": None,
                 "job_id": None,
             }
+            jar = Path(tmp) / "pipeline-job.jar"
+            identity = {"sinks": ["dev_revisions", "dev_task_metadata", "task-read-model-redis",
+                                  "dev_online_source_projection"],
+                        "consumer_groups": [run_id + "-flink", run_id + "-flink-redis"]}
             with patch.object(control, "PAUSE_EVIDENCE_ROOT", root), \
                  patch.object(control, "measure", return_value={"run_id": run_id}), \
                  patch.object(control, "_manifest", return_value={"run_id": run_id}), \
                  patch.object(control, "_load_pause_evidence", return_value=(evidence / "pause.json", pause_record)), \
                  patch.object(control, "_validate_flink_compose"), \
-                 patch.object(control, "_validate_flink_sql"), \
+                 patch.object(control, "_validate_flink_sql", return_value=identity), \
                  patch.object(control.kafka_compose, "measure"), \
                  patch.object(control, "_verify_checkpoint_volume_exists"), \
                  patch.object(control, "_compose_action"), \
+                 patch.object(control, "_copy_flink_jar") as copy_jar, \
                  patch.object(control, "_wait_dev_kafka_ready"), \
                  patch.object(control.checkpoint, "measure", return_value={"ownership_verified": True}), \
                  patch.object(control.flink_submission, "FlinkRest", return_value=client), \
                  patch.object(control.flink_submission, "wait_for_rest"), \
-                 patch.object(control.flink_submission, "wait_for_runtime", return_value={"run_id": run_id}):
-                result = control.resume(run_id, pause_id)
+                 patch.object(control.flink_submission, "wait_for_runtime",
+                              return_value={"run_id": run_id}) as wait_for_runtime:
+                result = control.resume(run_id, pause_id, jar)
+                copy_jar.assert_called_once_with(jar)
+                client.upload_jar.assert_called_once_with(control.FLINK_CANDIDATE_JAR)
+                self.assertEqual(wait_for_runtime.call_args.kwargs["expected_sinks"], identity["sinks"])
 
         client.run_jar.assert_called_once_with("jar-id", run_id)
         self.assertEqual(result["recovery_mode"], "kafka_offsets")
@@ -381,6 +455,8 @@ class FlinkStateContractTests(unittest.TestCase):
         self.assertIn('"task.archived"', sink)
         self.assertIn('"t_suspect_unrevoked"', sink)
         self.assertIn('timestamp.matches(', sink)
+        self.assertIn("changedFieldsValue instanceof String[]", sink)
+        self.assertIn("!changedFields.add(value)", sink)
         self.assertNotIn("statementSet.addInsertSql(command);\n                    }\n                    table.executeSql(command)", source)
         self.assertIn("schema_version=4 OR schema_version=5 OR schema_version=6", source)
         self.assertIn("schemaVersion == 5", sink)
@@ -396,6 +472,7 @@ class FlinkStateContractTests(unittest.TestCase):
         self.assertIn("groupToken(parser, md5(key.toString()))", sink)
         self.assertIn("case \"t_police_stats\"", sink)
         self.assertIn("case \"t_suzhou_police\"", sink)
+        self.assertIn('case "t_suspect_missing_registration"', sink)
 
     def test_view_state_sink_maintains_hmac_task_and_canonical_group_indexes(self):
         sink = (Path(__file__).parents[1] / "environments" / "event_pipeline" / "TaskReadModelRedisSink.java").read_text(encoding="utf-8")
@@ -469,7 +546,7 @@ class BusinessBridgeTests(unittest.TestCase):
             "contract": "binhu.task-view-state.v1", "domain": "task_graph",
             "domain_revision": 4, "environment": "development",
             "event_id": event_id, "run_id": "dev-view-state-test",
-            "task_id": "t_fullchain:17", "task_revision": 9,
+            "task_id": "t_suspect_missing_registration:17", "task_revision": 9,
         }, sort_keys=True, separators=(",", ":")).encode()
         sealed = b"ciphertext"
         envelope = {
@@ -482,8 +559,8 @@ class BusinessBridgeTests(unittest.TestCase):
         source = {
             "schema_version": 5, "event_id": event_id,
             "event_type": "online.task.view_state_changed", "domain": "online",
-            "aggregate_type": "task_view_state", "aggregate_id": "t_fullchain:17",
-            "task_id": "t_fullchain:17", "source_id": 17,
+            "aggregate_type": "task_view_state", "aggregate_id": "t_suspect_missing_registration:17",
+            "task_id": "t_suspect_missing_registration:17", "source_id": 17,
             "operation_id": operation_id, "aggregate_revision": 4,
             "occurred_at": "2026-11-05T00:00:00Z",
             "view_state": {"domain": "task_graph", "task_revision": 9, "removed": False},
@@ -556,6 +633,40 @@ class BusinessBridgeTests(unittest.TestCase):
         self.assertEqual(converted["row_group_token"], token)
         self.assertEqual(converted["schema_version"], 6)
         self.assertEqual(validate_event(converted), converted)
+
+    def test_business_bridge_routes_backfill_only_to_its_original_run(self):
+        original_run = "STG-20261126-04"
+        next_run = "STG-20261127-03"
+        environment = "staging"
+        task = "t_fullchain:1"
+        command_id = str(uuid.uuid4())
+        event_id = str(uuid.uuid5(TASK_BACKFILL_NAMESPACE, f"event:{environment}:{original_run}:全链条:9:7"))
+        token = "a" * 64
+        aad = json.dumps({"command_id": command_id, "contract": "binhu.task-snapshot.v3",
+                          "environment": environment, "event_id": event_id,
+                          "revision": 7, "row_group_token": token, "task_id": task},
+                         sort_keys=True, separators=(",", ":")).encode()
+        ciphertext = b"opaque-ciphertext"
+        envelope = {"algorithm": "AES-256-GCM", "key_version": "task-event-v3",
+                    "nonce": "MDEyMzQ1Njc4OWFi", "ciphertext": "b3BhcXVlLWNpcGhlcnRleHQ",
+                    "aad": base64.urlsafe_b64encode(aad).decode().rstrip("="),
+                    "ciphertext_sha256": hashlib.sha256(ciphertext).hexdigest()}
+        original = {"schema_version": 6, "command_id": command_id, "event_id": event_id,
+                    "event_type": "online.task.created", "domain": "online",
+                    "aggregate_type": "online_task", "aggregate_id": task,
+                    "task_id": task, "source_id": 9, "operation_id": str(uuid.uuid4()),
+                    "changed_fields": ["task_state"], "aggregate_revision": 7,
+                    "encrypted_payload": {**envelope, "backfill_run_id": original_run}}
+
+        converted = event_to_task_event(original, original_run, environment)
+        self.assertEqual(converted["run_id"], original_run)
+        self.assertEqual(converted["encrypted_payload"], envelope)
+        self.assertIsNone(event_to_task_event(original, next_run, environment))
+        self.assertIsNone(event_to_task_event(
+            {**original, "encrypted_payload": envelope}, next_run, environment))
+        self.assertIsNone(event_to_task_event(
+            {**original, "encrypted_payload": {**envelope, "backfill_run_id": next_run}},
+            next_run, environment))
 
     def test_business_bridge_rejects_unknown_events(self):
         source = {"event_id": "11111111-1111-4111-8111-111111111111",
@@ -1109,6 +1220,7 @@ volumes:
                 patch.object(control, "_validate_flink_sql", return_value=identity), \
                 patch.object(control, "_ensure_flink_task_runtime_compose"), \
                 patch.object(control, "_validate_flink_compose"), \
+                patch.object(control, "_migrate_delivery_index"), \
                 patch.object(control, "_run_checked"), \
                 patch.object(control, "_build_candidate_flink_jar", return_value=candidate), \
                 patch.object(control.flink_submission, "FlinkRest", return_value=Client()), \
@@ -1122,7 +1234,7 @@ volumes:
         self.assertEqual(report, verified)
         ready.assert_called_once()
 
-    def test_flink_submission_passes_manifest_run_id_to_job(self):
+    def test_flink_submission_drains_stale_job_before_migrating_and_reconciles_run_id(self):
         run_id = "dev-20261107-taskreadmodel10"
         identity = {
             "run_id": run_id,
@@ -1136,12 +1248,18 @@ volumes:
             "container_path": control.FLINK_CANDIDATE_JAR,
         }
         verified = {"run_id": run_id, "job_count": 1}
+        stale_job = {"name": "dev-20261126-prdprep01", "state": "RESTARTING", "jid": "d" * 32}
+        order = []
 
         class Client:
             def __init__(self):
                 self.run_calls = 0
 
+            def cancel(self, jid):
+                order.append(("cancel", jid))
+
             def upload_jar(self, _path):
+                order.append(("upload", None))
                 return "candidate.jar"
 
             def run_jar(self, jar_id, expected_run_id):
@@ -1151,7 +1269,7 @@ volumes:
                 )
 
             def overview(self):
-                return []
+                return [{"name": run_id, "state": "RUNNING", "jid": "c" * 32}]
 
         client = Client()
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1161,12 +1279,13 @@ volumes:
                 patch.object(control, "_run_checked"), \
                 patch.object(control, "_build_candidate_flink_jar", return_value=candidate), \
                 patch.object(control.flink_submission, "FlinkRest", return_value=client), \
-                patch.object(control.flink_submission, "wait_for_rest", return_value=[]), \
+                patch.object(control.flink_submission, "wait_for_rest", return_value=[stale_job]), \
+                patch.object(control.flink_submission, "wait_for_stale_clear",
+                             side_effect=lambda _client, run: order.append(("drain", run))), \
+                patch.object(control, "_migrate_delivery_index",
+                             side_effect=lambda _evidence: order.append(("migrate", None))), \
                 patch.object(control.flink_submission, "wait_for_taskmanager_slots",
                              return_value={"taskmanagers": 1, "slots_total": 1, "slots_available": 1}), \
-                patch.object(control.flink_submission, "partition_active_jobs", side_effect=[
-                    ([], []), ([{"name": run_id, "state": "RUNNING", "jid": "c" * 32}], []),
-                ]), \
                 patch.object(control.flink_submission.time, "sleep"), \
                 patch.object(control.flink_submission, "wait_for_runtime", return_value=verified):
             report = control._submit_and_verify_flink({"run_id": run_id}, Path(tmp))
@@ -1176,6 +1295,8 @@ volumes:
 
         self.assertEqual(report, verified)
         self.assertEqual(client.run_calls, 1)
+        self.assertEqual(order, [("cancel", stale_job["jid"]), ("drain", run_id),
+                                 ("migrate", None), ("upload", None)])
         self.assertEqual(saved_submission["mode"], "reconciled")
         self.assertEqual(saved_submission["job_id"], "c" * 32)
 
@@ -1433,6 +1554,29 @@ volumes:
         with self.assertRaises(ValueError):
             schema_registry.NoRedirect().redirect_request(None, None, 302, None, None, "https://external.invalid")
 
+    def test_task_schema_expansion_uses_new_subject_with_full_compatibility(self):
+        for environment, topic in (
+            ("development", "dev.task.read-model.v4"),
+            ("staging", "staging.task.read-model.v4"),
+            ("production", "production.task.read-model.v4"),
+        ):
+            with self.subTest(environment=environment):
+                subject = topic + "-value-v2"
+                pattern = schema_registry.schema(environment)["properties"]["task_id"]["pattern"]
+                self.assertRegex("t_fullchain:1", pattern)
+                self.assertRegex("t_suspect_missing_registration:1", pattern)
+                self.assertNotRegex("t_unregistered_task:1", pattern)
+                with patch.object(schema_registry, "request") as request, patch.object(
+                    schema_registry, "verify",
+                ):
+                    schema_registry.apply(environment)
+                request.assert_any_call(
+                    f"/config/{subject}", "PUT", {"compatibility": "FULL_TRANSITIVE"}, subject=subject,
+                )
+                self.assertNotIn(topic + "-value", {
+                    item.kwargs["subject"] for item in request.call_args_list
+                })
+
     def test_summary_topic_creation_is_fixed_and_replicated(self):
         from deploy.environments.event_pipeline.control import _ensure_summary_topics
         calls = []
@@ -1620,9 +1764,10 @@ volumes:
         spec = importlib.util.spec_from_file_location("scale_acceptance", module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        first = module.fixture("dev-20260916-monitor20", 0)
-        replay = module.fixture("dev-20260916-monitor20", 0)
-        other = module.fixture("dev-20260916-monitor21", 0)
+        fixture_key = hashlib.sha256(b"binhu/task-event/aes-gcm/v1\0" + b"synthetic-dev-key-material-for-tests").digest()
+        first = module.fixture("dev-20260916-monitor20", 0, fixture_key)
+        replay = module.fixture("dev-20260916-monitor20", 0, fixture_key)
+        other = module.fixture("dev-20260916-monitor21", 0, fixture_key)
         self.assertEqual(first, replay)
         self.assertNotEqual(first["event_id"], other["event_id"])
         self.assertEqual(first["schema_version"], 4)
@@ -1633,7 +1778,6 @@ volumes:
         self.assertEqual(validate_event(first), first)
         envelope = first["encrypted_payload"]
         decode = lambda value: base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-        fixture_key = hashlib.sha256(module.FIXTURE_NAMESPACE.bytes + b"dev-20260916-monitor20").digest()
         self.assertEqual(
             AESGCM(fixture_key).decrypt(
                 decode(envelope["nonce"]), decode(envelope["ciphertext"]), decode(envelope["aad"]),
@@ -1920,7 +2064,7 @@ assert validate_scale(1002) == 1002
             self.assertIn("cpus", service)
         self.assertFalse(any(v.get("external") for v in spec["volumes"].values()))
         self.assertIn("max:4096M", " ".join(spec["services"]["dev-derived-mysql"]["command"]))
-        self.assertIn("--max-connections=24", spec["services"]["dev-derived-mysql"]["command"])
+        self.assertIn("--max-connections=40", spec["services"]["dev-derived-mysql"]["command"])
         self.assertEqual(spec["services"]["dev-derived-mysql"]["mem_limit"], "768m")
         self.assertEqual(spec["services"]["dev-derived-mysql"]["memswap_limit"], "1536m")
         self.assertEqual(spec["services"]["python-metadata-worker"]["mem_limit"], "256m")
@@ -2300,6 +2444,26 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
             "SET time_zone='+00:00'",
         )
 
+    async def test_backend_outbox_worker_recovers_from_rolled_back_lock_contention(self):
+        from aiomysql import OperationalError
+
+        worker = AsyncMock()
+        worker.run_once.side_effect = [OperationalError(1205, "private SQL values"), "published",
+                                       OperationalError(1054, "schema mismatch")]
+        with (
+            patch.object(event_runtime.asyncio, "sleep", new_callable=AsyncMock) as delay,
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(await event_runtime.backend_outbox_step(worker, "staging"), "idle")
+            self.assertEqual(await event_runtime.backend_outbox_step(worker, "staging"), "published")
+            with self.assertRaises(OperationalError):
+                await event_runtime.backend_outbox_step(worker, "staging")
+        delay.assert_awaited_once_with(1)
+        self.assertEqual(json.loads(output.call_args.args[0]), {
+            "component": "staging-backend-outbox-relay", "state": "retry",
+            "reason_code": "mysql_lock_contention", "mysql_error_code": 1205,
+        })
+
     async def test_backend_outbox_relay_publishes_bounded_metadata(self):
         class Cursor:
             async def execute(self, *args): self.args = args
@@ -2325,12 +2489,59 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
                "online_task", "全链条:synthetic-row", 2, '["authenticated"]', "pending", 0,
                None, None, None, "", "", None, None)
         relay._claim = AsyncMock(return_value=[row])
-        relay._finish = AsyncMock()
+        relay._finish_batch = AsyncMock()
         self.assertEqual(await relay.run_once(), "published")
         payload = json.loads(redis.xadd.call_args.args[1]["event"])
         self.assertEqual(payload["aggregate_revision"], 2)
         self.assertNotIn("detail", payload)
         relay._claim.assert_awaited_once()
+        relay._finish_batch.assert_awaited_once_with([row[0]], [])
+
+    async def test_backend_outbox_claims_recover_leases_and_due_retries_during_backfill(self):
+        pool = MagicMock()
+        connection = pool.acquire.return_value.__aenter__.return_value
+        connection.begin = AsyncMock()
+        connection.commit = AsyncMock()
+        connection.cursor = MagicMock()
+        cursor = connection.cursor.return_value.__aenter__.return_value
+        cursor.fetchall.side_effect = [[("expired",)], [("retry",)], [("pending",)]]
+        relay = BackendOutboxRelay(pool, AsyncMock(), {"BACKEND_REDIS_STREAM_KEY": "binhu:events"})
+
+        self.assertEqual(await relay._claim(), [("expired",), ("retry",), ("pending",)])
+        recover, retry, pending, lease = cursor.execute.await_args_list
+        self.assertIn("idx_domain_event_lease", recover.args[0])
+        self.assertIn("idx_domain_event_pending", retry.args[0])
+        self.assertIn("idx_domain_event_pending", pending.args[0])
+        self.assertTrue(all("FOR UPDATE SKIP LOCKED" in call.args[0] for call in (recover, retry, pending)))
+        self.assertEqual(recover.args[1], (10,))
+        self.assertEqual(retry.args[1], ("retry", 10))
+        self.assertEqual(pending.args[1], ("pending", 98))
+        self.assertEqual(lease.args[1][-3:], ("expired", "retry", "pending"))
+        connection.commit.assert_awaited_once()
+
+    async def test_backend_outbox_relay_batches_success_and_retries_after_redis_ack(self):
+        pool = MagicMock()
+        connection = pool.acquire.return_value.__aenter__.return_value
+        connection.begin = AsyncMock()
+        connection.commit = AsyncMock()
+        connection.rollback = AsyncMock()
+        connection.cursor = MagicMock()
+        cursor = connection.cursor.return_value.__aenter__.return_value
+        relay = BackendOutboxRelay(pool, AsyncMock(), {"BACKEND_REDIS_STREAM_KEY": "binhu:events"})
+        row = ("event-one", 1, "online", "online.task.changed", "online_task", "synthetic", 2,
+               '["authenticated"]', "pending", 0, None, None, None, "", "", None, None)
+        relay._claim = AsyncMock(return_value=[row, ("event-two", *row[1:]), ("event-three", *row[1:])])
+        relay.redis.xadd.side_effect = ["1-0", TimeoutError(), "2-0"]
+
+        self.assertEqual(await relay.run_once(), "published")
+        connection.commit.assert_awaited_once()
+        self.assertEqual(cursor.execute.await_count, 2)
+        successful_write, retry_write = cursor.execute.await_args_list
+        self.assertEqual(successful_write.args[1], (relay.worker_id, "event-one", "event-three"))
+        self.assertEqual(retry_write.args[1][0], "TimeoutError")
+        self.assertEqual(retry_write.args[1][-2:], (relay.worker_id, "event-two"))
+        self.assertIn("locked_by=%s", successful_write.args[0])
+        self.assertIn("locked_by=%s", retry_write.args[0])
 
     async def test_ack_then_failed_commit_does_not_mark_transport_retry(self):
         delivery = Delivery("event", b"{}", b"key", "lease", 1, "events")

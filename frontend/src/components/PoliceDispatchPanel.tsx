@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout'
 import { Alert, Button, Card, Form, Input, Modal, Progress, Segmented, Select, Space, Statistic, Tag, Upload, message } from 'antd'
 import type { TableColumnsType, UploadFile, UploadProps } from 'antd'
 import { DownloadOutlined, ExportOutlined, InboxOutlined, PlusOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons'
@@ -60,6 +61,9 @@ export default function PoliceDispatchPanel({ enabled }: { enabled: boolean }) {
   const [status, setStatus] = useState('all')
   const [loading, setLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const importContentRef = useRef<HTMLDivElement>(null)
+  const { width: importWidth } = useResponsiveLayout(importContentRef)
+  const compactImport = importWidth < 820
   const [error, setError] = useState('')
   const [quickOpen, setQuickOpen] = useState(false)
   const [quickLoading, setQuickLoading] = useState(false)
@@ -196,7 +200,7 @@ export default function PoliceDispatchPanel({ enabled }: { enabled: boolean }) {
 
   const columns: TableColumnsType<PoliceDispatchBatch> = [
     { title: '批次', dataIndex: 'id', width: 78, render: value => `#${value}` },
-    { title: '业务', width: 150, render: (_, row) => row.police_subtype ? `涉警 · ${policeSubtypeLabels[row.police_subtype] || row.police_subtype}` : businessLabels[row.business_type] || row.target_parser },
+    { title: '业务', width: 150, render: (_, row) => row.police_subtype ? `涉警，${policeSubtypeLabels[row.police_subtype] || row.police_subtype}` : businessLabels[row.business_type] || row.target_parser },
     { title: '原文件', dataIndex: 'file_name', ellipsis: true, width: 230 },
     { title: '审核进度', width: 170, render: (_, item) => <Progress size="small" percent={item.total_count ? Math.round(item.reviewed_count / item.total_count * 100) : 0} format={() => `${item.reviewed_count}/${item.total_count}`} /> },
     { title: '状态', dataIndex: 'status', width: 110, render: value => <Tag color={statusMeta[value]?.color}>{statusMeta[value]?.text || value}</Tag> },
@@ -215,17 +219,22 @@ export default function PoliceDispatchPanel({ enabled }: { enabled: boolean }) {
   ]
   const latest = batches[0]
 
-  return <Panel title="业务数据导入" description="上传中心只负责预览和确认导入；导入后请到下发工作台审核并选择发布" padded={false}>
-    <div className="police-dispatch-panel__content">
+  return <Panel title="业务数据导入" padded={false}>
+    <div ref={importContentRef} className="police-dispatch-panel__content min-w-0">
       {!enabled && <Alert type="info" showIcon message="当前账号没有数据下发权限" />}
       {error && <Alert type="error" showIcon message={error} closable onClose={() => setError('')} />}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-0 flex-1"><Segmented block value={businessType} onChange={value => setBusinessType(String(value))} options={businessOptions} /></div>
+        <div className={compactImport ? 'w-full min-w-0' : 'min-w-0 flex-1'}>
+          {compactImport ? <Select aria-label="业务类型" className="w-full" value={businessType} onChange={setBusinessType} options={businessOptions} />
+            : <Segmented aria-label="业务类型" block value={businessType} onChange={value => setBusinessType(String(value))} options={businessOptions} />}
+        </div>
         <Button type="primary" ghost icon={<PlusOutlined />} disabled={!enabled} onClick={() => void openQuickDispatch()}>快捷下发</Button>
       </div>
-      {visibleProfiles.length > 1 && <Segmented value={profileKey} onChange={value => { setProfileKey(String(value)); resetPreview() }} options={visibleProfiles.map(item => ({ value: item.key, label: item.label }))} />}
+      {visibleProfiles.length > 1 && (compactImport
+        ? <Select aria-label="导入类型" className="w-full" value={profileKey} onChange={value => { setProfileKey(value); resetPreview() }} options={visibleProfiles.map(item => ({ value: item.key, label: item.label }))} />
+        : <Segmented aria-label="导入类型" value={profileKey} onChange={value => { setProfileKey(String(value)); resetPreview() }} options={visibleProfiles.map(item => ({ value: item.key, label: item.label }))} />)}
       {selectedProfile && <Card size="small"><div className="app-semantic-stack">
-        <div className="flex flex-wrap items-center gap-2"><strong>{selectedProfile.label}</strong><Tag color={selectedProfile.enabled ? 'green' : 'default'}>{selectedProfile.enabled ? '可用' : '暂未开放'}</Tag><Tag color="blue">本地任务池</Tag></div>
+        <div className="flex flex-wrap items-center gap-2"><strong>{selectedProfile.label}</strong><Tag color={selectedProfile.enabled ? 'green' : 'default'}>{selectedProfile.enabled ? '可用' : '暂未开放'}</Tag></div>
         <div className="text-sm text-[var(--app-text-secondary)]">{selectedProfile.description}</div>
         <div className="flex flex-wrap gap-2">{selectedProfile.example_fields.map(field => <Tag key={field}>{field}</Tag>)}</div>
       </div></Card>}
@@ -235,8 +244,8 @@ export default function PoliceDispatchPanel({ enabled }: { enabled: boolean }) {
           <p className="ant-upload-drag-icon"><InboxOutlined /></p><p className="ant-upload-text">拖入 {selectedProfile?.label || '业务'} 文件，或点击选择</p><p className="ant-upload-hint">支持 .xls/.xlsx；短日期将结合上方业务日期补全年份</p>
         </Dragger>
       </div>
-      <div className="flex flex-wrap justify-end gap-2"><Button type="primary" icon={<UploadOutlined />} disabled={!enabled || !file || !selectedProfile?.enabled} loading={uploading} onClick={() => void handlePreview()}>预览数据</Button><Button type="primary" disabled={!previewToken} loading={uploading} onClick={() => void handleConfirm()}>确认导入到下发工作台</Button></div>
-      {preview && <div className="police-dispatch-panel__preview"><div className="app-semantic-stack">
+      <div className="flex flex-wrap justify-end gap-2"><Button type="primary" icon={<UploadOutlined />} disabled={!enabled || !file || !selectedProfile?.enabled} loading={uploading} onClick={() => void handlePreview()}>预览数据</Button><Button type="primary" disabled={!previewToken} loading={uploading} onClick={() => void handleConfirm()}>确认导入</Button></div>
+      {preview && <div className="police-dispatch-panel__preview"><div className="app-semantic-stack min-w-0">
         <Alert type={preview.counts.conflict ? 'warning' : 'success'} showIcon message={`共 ${preview.row_count} 条，可导入 ${preview.counts.importable} 条，问题数据 ${preview.row_count - preview.counts.importable} 条`} description="确认导入不会自动发布；问题行会保留在工作台等待人工处理。" />
         <div className="grid gap-3 sm:grid-cols-3 xl:grid-cols-7">{[
           ['总数', preview.counts.total], ['可导入', preview.counts.importable], ['缺少主键', preview.counts.missing_key],

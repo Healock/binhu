@@ -147,21 +147,20 @@ export default function TxDocsMonitorSettings() {
     <div className="grid gap-4">
       <PageHeader
         title="腾讯只读监控配置"
-        description="仅用于外部腾讯表的只读监控与汇总，不导入平台任务、不回写或删除腾讯数据。一个只读连接可以配置多个业务表和子表。"
         actions={<Button onClick={() => navigate('/summary')}>返回在线数据汇总</Button>}
       />
-      {!config?.environment_allowed && !loading && (
+      {!loading && config?.environment_allowed === false && (
         <Alert
           type="warning"
           showIcon
           message="当前环境不允许启用腾讯只读监控"
-          description="腾讯只读监控只允许在 Production 环境使用；Development、Staging 和 Shadow 由后端硬性禁止。Production 中启用或禁用目标后立即生效，无需修改环境变量或重启 backend。"
+          description="请在 Production 配置监控目标。"
         />
       )}
       {error && <Alert type="error" showIcon message={error} />}
       {message && <Alert type="success" showIcon message={message} />}
 
-      <Panel title="只读连接凭据" description="凭据在服务器加密保存并由所有监控目标共享；Token 不会回显，也不会进入监控快照。">
+      <Panel title="只读连接凭据" help="凭据加密保存并由监控目标共享。Token 保存后不会回显。">
         <div className="grid gap-3">
           <Alert type="info" showIcon message="三个字段必须来自同一次腾讯授权。修改时请完整填写并单独保存；保存后不会回显。" />
           <div className="grid gap-3 md:grid-cols-2">
@@ -182,7 +181,7 @@ export default function TxDocsMonitorSettings() {
         </div>
       </Panel>
 
-      <Panel title="监控目标" description="每个目标对应一个业务解析类型和腾讯子表；同一个 docs.qq.com/sheet 文件可以通过不同 tab 配置多个目标。Production 中保存后立即生效，无需修改环境变量或重启 backend。">
+      <Panel title="监控目标" help="每个监控目标对应一个业务类型和一张子表。保存后生效，只读取和汇总数据。">
         <div className="grid gap-4">
           {targets.map(target => (
             <div key={target.id} className="grid gap-3 rounded-lg border border-[var(--app-border)] p-4">

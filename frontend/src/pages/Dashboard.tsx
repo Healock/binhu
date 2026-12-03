@@ -461,10 +461,9 @@ export default function Dashboard() {
     <div className="app-page">
       <PageHeader
         title="在线数据汇总"
-        description="基于本地业务数据按日期和业务类型查看统计结果"
         actions={report.exists ? (
           <Tag color="blue">
-            网格员 {inspectorTable.data.length} 行 · 社区 {communityTable.data.length} 行
+            网格员 {inspectorTable.data.length} 行，社区 {communityTable.data.length} 行
           </Tag>
         ) : undefined}
       />
@@ -472,7 +471,7 @@ export default function Dashboard() {
       {isImplemented && (
         <Panel
           title="在线数据概览"
-          description={`${reportType} · ${startDate} 至 ${endDate}，概览与当前查询条件保持一致`}
+          description={`${reportType}，${startDate} 至 ${endDate}`}
         >
           {overviewError && (
             <Alert
@@ -564,7 +563,7 @@ export default function Dashboard() {
         open={Boolean(detailCategory)}
         onClose={() => setDetailCategory(null)}
         width="min(920px, 100vw)"
-        title={`${detailLabel || '概览'}明细 · ${startDate} 至 ${endDate}`}
+        title={`${detailLabel || '概览'}明细，${startDate} 至 ${endDate}`}
         extra={!detailLoading ? <Tag color="blue">共 {detailTotal} 条</Tag> : undefined}
         destroyOnHidden
       >
@@ -602,7 +601,7 @@ export default function Dashboard() {
                       <div className="min-w-0">
                         <div className="text-xs text-[var(--app-text-secondary)]">{item.parser_type}</div>
                         <h3 className="mt-1 font-semibold text-[var(--app-text-strong)]">{item.summary.title}</h3>
-                        <div className="mt-1 text-xs text-[var(--app-text-secondary)]">{item.community || '未填写社区'} · {item.inspector || '待分配'}</div>
+                        <div className="mt-1 text-xs text-[var(--app-text-secondary)]">{item.community || '未填写社区'}，{item.inspector || '待分配'}</div>
                       </div>
                       <Tag color={state.color}>{state.text}</Tag>
                     </div>

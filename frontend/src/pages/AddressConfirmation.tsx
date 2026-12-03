@@ -226,15 +226,15 @@ export default function AddressConfirmation() {
   const resolveConflict = (id: number, community: string) => Modal.confirm({ title: '修正任务社区', content: `将任务社区从“${detail?.task.community || '未填写'}”改为“${community}”，然后重新匹配。原始地址保留，当前核查人不会自动重新分配。`, okText: '修正并重新匹配', cancelText: '取消', onOk: () => submit(false, id) })
 
   return <div ref={root} className={`app-page address-workbench ${narrow ? 'is-narrow' : ''} ${target ? 'has-selection' : ''}`}>
-    <PageHeader title="确认地址" description="核对地址，选择小区。每次保存后都可以回看和重新标注。" />
+    <PageHeader title="确认地址" />
     <div className="address-workbench-navigation">
       <Button aria-label="返回流口核查" icon={<ArrowLeftOutlined />} onClick={returnToTasks} disabled={saving}>返回流口核查</Button>
       <Button icon={<HistoryOutlined />} onClick={() => setShowRecent(value => !value)}>最近处理{recent.length ? `（${recent.length}）` : ''}</Button>
     </div>
     {showRecent && <section className="address-recent" aria-label="最近处理">
-      <strong>最近处理 · 当前标签页</strong>
+      <strong>最近处理，当前标签页</strong>
       <span className="address-muted">刷新后可通过“已确认”或“无匹配小区”筛选找回任务。</span>
-      {!recent.length ? <span>暂未处理任务</span> : <div>{recent.map((item, index) => <Button key={`${item.parser_type}:${item.row_key}`} onClick={() => open(item, true)} disabled={saving}>{index === 0 ? '上一条' : `最近第 ${index + 1} 条`} · {item.parser_type} · {ADDRESS_STATES[item.result]?.text || '社区已修正'}</Button>)}</div>}
+      {!recent.length ? <span>暂未处理任务</span> : <div>{recent.map((item, index) => <Button key={`${item.parser_type}:${item.row_key}`} onClick={() => open(item, true)} disabled={saving}>{index === 0 ? '上一条' : `最近第 ${index + 1} 条`}，{item.parser_type}，{ADDRESS_STATES[item.result]?.text || '社区已修正'}</Button>)}</div>}
     </section>}
     <ListContent>
       <ListToolbar filters={<>
@@ -250,18 +250,18 @@ export default function AddressConfirmation() {
           <Spin spinning={loading}><div className="address-queue-items">
             {!rows.length && !loading ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下没有任务" /> : rows.map(task => <button type="button" key={task.task_key} className={`address-queue-row ${sameTask(task, target) ? 'is-selected' : ''}`} aria-current={sameTask(task, target) ? 'true' : undefined} disabled={saving} onClick={() => open(task)}>
               <span className="address-queue-title"><strong>{task.summary.original_address || '未填写原始地址'}</strong><Tag color={ADDRESS_STATES[task.address_match?.status || 'unmatched']?.color}>{ADDRESS_STATES[task.address_match?.status || 'unmatched']?.text || '待标注'}</Tag></span>
-              <span className="address-muted">{task.community || '未填写社区'}{task.address_match?.small_community_name ? ` · ${task.address_match.small_community_name}` : ''}</span>
+              <span className="address-muted">{task.community || '未填写社区'}{task.address_match?.small_community_name ? `，${task.address_match.small_community_name}` : ''}</span>
             </button>)}
           </div></Spin>
           {total > 20 && <Pagination simple current={filter.page} pageSize={20} total={total} disabled={saving} onChange={page => changeFilter({ page })} showSizeChanger={false} />}
         </section>
         <section className="address-review" aria-label="核对工作区">
-          {recent[0] && <div className="address-saved" role="status"><CheckOutlined /><span>上一条已保存 · {ADDRESS_STATES[recent[0].result]?.text || '社区已修正'}</span><Button type="link" size="small" disabled={saving} onClick={() => open(recent[0], true)}>查看</Button></div>}
+          {recent[0] && <div className="address-saved" role="status"><CheckOutlined /><span>上一条已保存，{ADDRESS_STATES[recent[0].result]?.text || '社区已修正'}</span><Button type="link" size="small" disabled={saving} onClick={() => open(recent[0], true)}>查看</Button></div>}
           {resume && !sameTask(resume, target) && <Button onClick={() => { if (allowLeave()) { const next = resume; dirtyRef.current = false; setResume(null); open(next) } }} disabled={saving}>返回刚才正在核对的任务</Button>}
           {narrow && target && <Button icon={<ArrowLeftOutlined />} onClick={leaveDetail} disabled={saving}>返回任务队列</Button>}
           {error && <Alert type="error" showIcon message={error} action={target && versionConflict && <Button disabled={saving || detailLoading} onClick={() => void refreshConflict()}>重新核对最新版本</Button>} />}
-          {!target ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="从左侧选择任务，开始核对小区归属" /> : detailLoading ? <div className="address-loading"><Spin aria-label="正在读取最新任务" /></div> : detail && <>
-            <header className="address-review-heading"><div><span className="address-eyebrow">正在核对 · {detail.task.parser_type}</span><h2 ref={heading} tabIndex={-1} aria-live="polite">{detail.task.summary.original_address || '未填写原始地址'}</h2></div><Tag color={label.color}>{label.text}</Tag></header>
+          {!target ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择要核对的任务" /> : detailLoading ? <div className="address-loading"><Spin aria-label="正在读取最新任务" /></div> : detail && <>
+            <header className="address-review-heading"><div><span className="address-eyebrow">正在核对，{detail.task.parser_type}</span><h2 ref={heading} tabIndex={-1} aria-live="polite">{detail.task.summary.original_address || '未填写原始地址'}</h2></div><Tag color={label.color}>{label.text}</Tag></header>
             {!rows.some(item => sameTask(item, target)) && <p className="address-muted">此任务不在当前队列筛选中，正在按任务入口查看。</p>}
             <section className="address-facts" aria-label="核对地址">
               <div><span>原始地址</span><strong>{detail.task.summary.original_address || '未填写'}</strong></div>
@@ -279,7 +279,7 @@ export default function AddressConfirmation() {
                 <label htmlFor="annotation-community-search">搜索{options?.community || '当前社区'}的小区</label>
                 <Input id="annotation-community-search" prefix={<SearchOutlined />} allowClear value={query} disabled={!canConfirm || saving} placeholder="输入小区名称" onChange={event => { setQuery(event.target.value); setOptionPage(1) }} />
                 <Spin spinning={optionsLoading}><Radio.Group className="address-community-options" value={selection} onChange={event => selectCommunity(event.target.value)} disabled={!canConfirm || saving}>
-                  {options?.items.map(item => <Radio key={item.id} value={item.id}>{item.name}<span className="address-muted"> · {item.community_name}{options.items.filter(option => option.name === item.name).length > 1 ? ` · ${item.detail_address || '地址库编号 ' + item.id}` : ''}</span></Radio>)}
+                  {options?.items.map(item => <Radio key={item.id} value={item.id}>{item.name}<span className="address-muted">，{item.community_name}{options.items.filter(option => option.name === item.name).length > 1 ? `，${item.detail_address || '地址库编号 ' + item.id}` : ''}</span></Radio>)}
                 </Radio.Group></Spin>
                 {options && !options.items.length && <p>未找到符合条件的小区。可以调整搜索，或选择“无匹配小区”记录结论。</p>}
                 {options && options.total > 30 && <Pagination simple pageSize={30} current={optionPage} total={options.total} disabled={saving} onChange={setOptionPage} showSizeChanger={false} />}
@@ -291,8 +291,8 @@ export default function AddressConfirmation() {
             </fieldset>
             {sourceProblem && <Alert type="warning" showIcon message="任务来源重复或异常，请联系基础管控或管理员核对本地来源记录。修复后重新打开本任务。" />}
             {options && !sourceProblem && !canConfirm && !canMarkNone && <Alert type="info" showIcon message="当前账号仅可查看，请联系组长或有权管理任务的上级岗位标注" />}
-            {conflicts.length > 0 && <section className="address-conflicts"><strong>发现其他社区候选</strong><p>任务社区：{detail.task.community || '未填写'}。请核对归属后再修正社区。</p>{conflicts.map(item => <div key={item.id}><span>{item.name} · {item.community_name}</span>{options?.capabilities.resolve_conflict && !sourceProblem ? <Button size="small" disabled={saving || dirty} onClick={() => resolveConflict(item.id, item.community_name)}>修正到此社区并重新匹配</Button> : <span className="address-muted">联系基础管控或管理员处理</span>}</div>)}{dirty && <p>请先提交当前选择，或重新核对后再修正社区。</p>}</section>}
-            <Collapse ghost items={[{ key: 'evidence', label: '查看匹配依据与处理记录', children: <div className="address-evidence"><AddressMatchEvidence match={match} /><p>{match?.reason || '尚无匹配说明'}</p>{options?.history?.map((item, index) => <p key={index}>{formatDateTime(item.created_at)} · {item.action || '记录无匹配小区'} {NO_MATCH_REASONS.find(reason => reason.value === item.reason_code)?.label || ''}</p>)}<div>{canEditQuery && <Button disabled={saving} onClick={() => { if (allowLeave()) navigate(`/query?type=${encodeURIComponent(detail.task.parser_type)}`) }}>在线数据查询</Button>}{canManageLibrary && <Button disabled={saving} onClick={() => { if (allowLeave()) navigate('/police-addresses') }}>维护小区地址库</Button>}</div></div> }]} />
+            {conflicts.length > 0 && <section className="address-conflicts"><strong>发现其他社区候选</strong><p>任务社区：{detail.task.community || '未填写'}。请核对归属后再修正社区。</p>{conflicts.map(item => <div key={item.id}><span>{item.name}，{item.community_name}</span>{options?.capabilities.resolve_conflict && !sourceProblem ? <Button size="small" disabled={saving || dirty} onClick={() => resolveConflict(item.id, item.community_name)}>修正到此社区并重新匹配</Button> : <span className="address-muted">联系基础管控或管理员处理</span>}</div>)}{dirty && <p>请先提交当前选择，或重新核对后再修正社区。</p>}</section>}
+            <Collapse ghost items={[{ key: 'evidence', label: '查看匹配依据与处理记录', children: <div className="address-evidence"><AddressMatchEvidence match={match} /><p>{match?.reason || '尚无匹配说明'}</p>{options?.history?.map((item, index) => <p key={index}>{formatDateTime(item.created_at)}，{item.action || '记录无匹配小区'} {NO_MATCH_REASONS.find(reason => reason.value === item.reason_code)?.label || ''}</p>)}<div>{canEditQuery && <Button disabled={saving} onClick={() => { if (allowLeave()) navigate(`/query?type=${encodeURIComponent(detail.task.parser_type)}`) }}>在线数据查询</Button>}{canManageLibrary && <Button disabled={saving} onClick={() => { if (allowLeave()) navigate('/police-addresses') }}>维护小区地址库</Button>}</div></div> }]} />
             {completed && <Alert type="success" showIcon message={total === 0 ? '当前筛选已处理完，最后一条结果保留在此' : '已到当前队列末尾，最后一条结果保留在此'} action={<Button onClick={leaveDetail}>返回队列</Button>} />}
             <footer className="address-submit"><span aria-live="polite">{saving ? '正在保存，请稍候…' : dirty ? '选择尚未提交' : '核对后再提交'}</span><div>
               <Button disabled={saving || versionConflict || !(resultType === 'none' ? canMarkNone && reason : canConfirm && selection)} onClick={() => void submit(!queueMode)}>{!queueMode ? '确认并下一条' : '确认并停留'}</Button>

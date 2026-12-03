@@ -214,7 +214,7 @@ test('登录页使用公安平台品牌文案和分层视觉素材', () => {
     new URL('../src/pages/Login.tsx', import.meta.url),
     'utf8',
   )
-  assert.match(source, /守护平安滨湖/)
+  assert.doesNotMatch(source, /守护平安滨湖|请使用平台账号进入系统/)
   assert.match(source, /滨湖公安智慧平台/)
   assert.match(source, /loginBlueGrid/)
   assert.match(source, /loginSilkCity/)
@@ -231,6 +231,6 @@ test('登录页右侧表单区域跟随深色主题', () => {
   assert.match(styles, /html\[data-theme='dark'\] \.login-form-panel/)
   assert.match(styles, /html\[data-theme='dark'\] \.login-form-card/)
   assert.match(styles, /html\[data-theme='dark'\] \.login-form__field \.ant-input-affix-wrapper/)
-  assert.match(styles, /html\[data-theme='dark'\] \.login-product-brand h2/)
+  assert.match(styles, /html\[data-theme='dark'\] \.login-product-brand h1/)
   assert.match(styles, /html\[data-theme='dark'\] \.login-form__field input:-webkit-autofill/)
 })

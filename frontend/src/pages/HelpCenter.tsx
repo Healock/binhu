@@ -210,7 +210,6 @@ export default function HelpCenter() {
     <div className="help-center-page">
       <PageHeader
         title="帮助中心"
-        description="查看平台各项功能的用途、操作步骤和常见问题。"
         actions={(
           <Button icon={<ReloadOutlined />} onClick={() => void loadList(selectedSlug)} loading={listLoading}>
             刷新文档
@@ -271,7 +270,6 @@ export default function HelpCenter() {
                       <span>最近更新：{updatedAtLabel(document.updated_at)}</span>
                     )}
                   </div>
-                  <p>{document.summary}</p>
                 </div>
                 {document.can_edit && (
                   <div className="help-center-document__actions">

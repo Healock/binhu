@@ -139,14 +139,14 @@ export default function PoliceDispatchBatchDetail() {
     {
       title: '建议', width: 150, responsivePriority: 'standard',
       render: (_, item) => (
-        <span>{actionLabels[item.suggested_action]}{item.suggested_community_name ? ` · ${item.suggested_community_name}` : ''}</span>
+        <span>{actionLabels[item.suggested_action]}{item.suggested_community_name ? `，${item.suggested_community_name}` : ''}</span>
       ),
     },
     {
       title: '最终结果', width: 170, responsivePriority: 'always',
       render: (_, item) => item.final_action
         ? <Tag color={item.task_status === 'completed' ? 'success' : 'processing'}>
-            {actionLabels[item.final_action]}{item.final_community_name ? ` · ${item.final_community_name}` : ''}
+            {actionLabels[item.final_action]}{item.final_community_name ? `，${item.final_community_name}` : ''}
           </Tag>
         : <Tag>待审核</Tag>,
     },
@@ -177,10 +177,7 @@ export default function PoliceDispatchBatchDetail() {
   return (
     <div className="app-page min-w-0">
       <PageHeader
-        title={batch ? `${businessLabels[batch.business_type] || batch.target_parser}${batch.police_subtype ? ` · ${policeSubtypeLabels[batch.police_subtype] || batch.police_subtype}` : ''} · 批次 #${batch.id}` : '下发批次'}
-        description={batch
-          ? `${batch.file_name} · ${batch.import_mode === 'quick' ? '快捷下发' : batch.import_mode === 'clean' ? '已处理直发' : '原始审核'} · 目标解析器：${batch.target_parser} · 用于历史倒查、复盘和发布异常处理`
-          : '查看审核进度、社区分配和本地发布结果'}
+        title={batch ? `${businessLabels[batch.business_type] || batch.target_parser}${batch.police_subtype ? `，${policeSubtypeLabels[batch.police_subtype] || batch.police_subtype}` : ''}，批次 #${batch.id}` : '下发批次'}
         actions={batch && (
           <Space wrap>
             <Button icon={<MobileOutlined />} onClick={() => navigate(`/police-tasks?batch=${id}`)}>
@@ -197,6 +194,10 @@ export default function PoliceDispatchBatchDetail() {
         <>
           {batch.last_error && <Alert className="mb-4" type="warning" showIcon message={batch.last_error} />}
           <Panel title="批次进度">
+            <dl className="mb-4 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              <div className="min-w-0"><dt className="text-[var(--app-text-secondary)]">来源文件</dt><dd className="break-all">{batch.file_name}</dd></div>
+              <div><dt className="text-[var(--app-text-secondary)]">导入方式</dt><dd>{batch.import_mode === 'quick' ? '快捷下发' : batch.import_mode === 'clean' ? '已处理直发' : '原始审核'}</dd></div>
+            </dl>
             <Progress
               percent={batch.total_count ? Math.round(batch.reviewed_count / batch.total_count * 100) : 0}
               format={() => `${batch.reviewed_count}/${batch.total_count} 已审核`}
@@ -221,7 +222,7 @@ export default function PoliceDispatchBatchDetail() {
           </Panel>
         </>
       )}
-      <Panel title={`任务明细（${total}）`} description="逐条展示发布错误、待对账和内容冲突；敏感关键词通过请求体提交" padded={false}>
+      <Panel title={`任务明细（${total}）`} padded={false}>
         <ListContent inset>
           <ListToolbar
           filters={<>

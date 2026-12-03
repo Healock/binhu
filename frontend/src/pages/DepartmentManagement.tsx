@@ -130,15 +130,15 @@ export default function DepartmentManagement() {
     const nextVisited = new Set(visited).add(item.id)
     return [
       <div key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-b border-slate-100 px-3 py-3" style={{ paddingLeft: `${12 + depth * 28}px` }}>
-        <div className="min-w-0"><div className="truncate font-medium text-slate-800">{item.name}</div><div className="text-xs text-slate-500">{item.type === 'community' ? '社区级部门' : item.type === 'internal' ? '历史内勤部门' : '单位级部门'}{item.area_id ? ` · 片区 ${areas.find(area => area.id === item.area_id)?.name || ''}` : ''}</div></div>
-        <div className="flex flex-wrap items-center justify-end gap-2"><Tag color={item.is_active ? 'green' : undefined}>{item.is_active ? '启用' : '停用'}</Tag><span className="text-xs text-slate-500">成员 {item.member_count || 0} · 下级 {item.child_count || 0}</span>{item.type !== 'internal' && <Space size={4}><Button size="small" icon={<EditOutlined />} onClick={() => openEdit(item)}>编辑</Button>{!item.community_name && <Button size="small" icon={<DeleteOutlined />} danger onClick={() => remove(item)}>删除</Button>}{!item.community_name && <Button size="small" onClick={() => toggle(item)}>{item.is_active ? '停用' : '启用'}</Button>}</Space>}</div>
+        <div className="min-w-0"><div className="truncate font-medium text-slate-800">{item.name}</div><div className="text-xs text-slate-500">{item.type === 'community' ? '社区级部门' : item.type === 'internal' ? '历史内勤部门' : '单位级部门'}{item.area_id ? `，片区 ${areas.find(area => area.id === item.area_id)?.name || ''}` : ''}</div></div>
+        <div className="flex flex-wrap items-center justify-end gap-2"><Tag color={item.is_active ? 'green' : undefined}>{item.is_active ? '启用' : '停用'}</Tag><span className="text-xs text-slate-500">成员 {item.member_count || 0}，下级 {item.child_count || 0}</span>{item.type !== 'internal' && <Space size={4}><Button size="small" icon={<EditOutlined />} onClick={() => openEdit(item)}>编辑</Button>{!item.community_name && <Button size="small" icon={<DeleteOutlined />} danger onClick={() => remove(item)}>删除</Button>}{!item.community_name && <Button size="small" onClick={() => toggle(item)}>{item.is_active ? '停用' : '启用'}</Button>}</Space>}</div>
       </div>,
       ...renderRows(item.id, depth + 1, nextVisited),
     ]
   })
 
   return <div className="app-page min-w-0">
-    <PageHeader title="部门管理" description="维护行政编成与部门树；权限组仍负责能做什么，部门归属只负责功能归属和组织层级。" actions={<Space><Button icon={<ReloadOutlined />} onClick={load}>刷新</Button><Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建单位部门</Button></Space>} />
+    <PageHeader title="部门管理" actions={<Space><Button icon={<ReloadOutlined />} onClick={load}>刷新</Button><Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建单位部门</Button></Space>} />
     {loadError && !creating && !editing && <Alert type="error" showIcon message={loadError} className="mb-4" />}
     <Panel className="grid gap-4">
       <Alert type="info" showIcon message="社区部门由社区管理维护；本页用于建立社区警务队、片区、基础管控、管家码、综合指挥室等单位级部门，并设置上级关系。暂时无部门的人员可以保持未分配。" />

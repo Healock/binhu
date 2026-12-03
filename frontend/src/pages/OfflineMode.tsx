@@ -588,13 +588,13 @@ export default function OfflineMode() {
       <div className="mx-auto max-w-6xl">
         <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/login')}>返回登录</Button>
         <div className="mt-6 grid gap-6">
-          <section className="app-card p-6 md:p-8"><div className="flex items-start gap-4"><ToolOutlined className="mt-1 text-2xl text-[var(--app-primary)]" /><div><h1 className="m-0 text-2xl font-semibold">离线模式</h1><p className="mt-3 text-[var(--app-text-secondary)]">离线模式只表示滨湖平台服务器不可访问。查询时客户端直接访问居住证系统，不经过滨湖平台；名单只在本机处理。</p></div></div></section>
+          <section className="app-card p-6 md:p-8"><div className="flex items-start gap-4"><ToolOutlined className="mt-1 text-2xl text-[var(--app-primary)]" /><div><h1 className="m-0 text-2xl font-semibold">离线模式</h1><p className="mt-3 text-[var(--app-text-secondary)]">客户端直接查询居住证系统；名单只在本机处理。</p></div></div></section>
         <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)] lg:items-start">
           <aside className="app-card grid gap-2 p-3 lg:sticky lg:top-4"><div className="px-3 py-2 text-sm font-semibold text-[var(--app-text-strong)]">离线模式</div><button type="button" className={`rounded-lg px-3 py-2 text-left text-sm ${activeSection === 'queries' ? 'bg-[var(--app-primary)] text-white' : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-surface-muted)]'}`} onClick={() => setActiveSection('queries')}>批量查询</button><button type="button" className={`rounded-lg px-3 py-2 text-left text-sm ${activeSection === 'settings' ? 'bg-[var(--app-primary)] text-white' : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-surface-muted)]'}`} onClick={() => setActiveSection('settings')}>离线模式设置</button></aside>
           <div className="grid min-w-0 gap-4">
             {activeSection === 'settings' ? settingsContent : <>
-              <BatchQueryPanel mode="status" title="已撤管人员居住登记情况批量查询" description="上传已撤管人员名单，查询居住登记状态并导出登记情况。此功能有独立的文件上传区，不会与涉警人员地址查询共享文件或进度。" config={config} onSummary={summary => setBatchSummaries(current => ({ ...current, status: summary }))} />
-              <BatchQueryPanel mode="address" title="涉警人员信息登记地址批量查询" description="上传涉警人员信息名单，批量只读查询登记地址，并在导出文件最后追加“登记地址”列。此功能有独立的文件上传区，不执行登记、修改、删除或写回。" config={config} onSummary={summary => setBatchSummaries(current => ({ ...current, address: summary }))} />
+              <BatchQueryPanel mode="status" title="已撤管人员居住登记情况批量查询" description="查询居住登记状态" config={config} onSummary={summary => setBatchSummaries(current => ({ ...current, status: summary }))} />
+              <BatchQueryPanel mode="address" title="涉警人员信息登记地址批量查询" description="导出时追加“登记地址”列" config={config} onSummary={summary => setBatchSummaries(current => ({ ...current, address: summary }))} />
             </>}
           </div>
         </div>

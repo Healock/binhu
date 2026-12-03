@@ -60,8 +60,8 @@ jobs:
       - name: Run backend tests
         run: python -m unittest discover -s tests
         working-directory: backend
-      - name: Check property annotation workbook and permission contracts
-        run: python -m pytest tests/test_property_annotation_xlsx.py tests/test_household_cancellation_status.py tests/test_household_multi_file_import.py tests/test_household_preview_repair.py tests/test_filtered_xlsx_exports.py tests/test_registry_foundation.py tests/test_registry_visit_history.py tests/test_help_docs.py -q
+      - name: Check workbook, QR forms and permission contracts
+        run: python -m pytest tests/test_property_annotation_xlsx.py tests/test_household_cancellation_status.py tests/test_household_multi_file_import.py tests/test_household_preview_repair.py tests/test_filtered_xlsx_exports.py tests/test_registry_foundation.py tests/test_registry_visit_history.py tests/test_help_docs.py tests/test_custom_qr_forms.py -q
         working-directory: backend
       - name: Create split test databases
         run: |
@@ -119,6 +119,8 @@ jobs:
           artifact_id="$(sha256sum hotfix-candidate/source.tar.gz | awk '{print $1}')"
           image_tag="binhu-hotfix-candidate:$commit"
           docker build --pull=false \
+            --build-arg USE_CHINA_MIRRORS=0 \
+            --build-arg BINHU_PYPI_INDEX_URL=https://pypi.org/simple/ \
             --label "binhu.artifact.id=$artifact_id" \
             --label "org.opencontainers.image.revision=$commit" \
             --label "org.opencontainers.image.version=$version" \
@@ -227,6 +229,9 @@ jobs:
         working-directory: frontend
       - name: Check date navigation across session refreshes
         run: npm run test:date-range:browser
+        working-directory: frontend
+      - name: Check list recovery and environment banner in browser
+        run: node tests/issueSweep.browser.mjs
         working-directory: frontend
       - name: Check property annotation preview and confirmation in browser
         run: node tests/propertyAnnotation.browser.mjs

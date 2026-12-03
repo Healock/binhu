@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   CloseOutlined,
@@ -47,6 +47,23 @@ export default function Layout() {
     loadTestRunId,
   } = useAuth()
   const isShadow = environment !== 'production'
+  const shellRef = useRef<HTMLDivElement>(null)
+  const environmentBannerRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const shell = shellRef.current
+    const banner = environmentBannerRef.current
+    if (!isShadow || !shell || !banner) return
+    const syncHeight = () => shell.style.setProperty('--environment-banner-height', `${banner.offsetHeight}px`)
+    syncHeight()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncHeight)
+    observer?.observe(banner)
+    window.addEventListener('resize', syncHeight)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', syncHeight)
+      shell.style.removeProperty('--environment-banner-height')
+    }
+  }, [isShadow, environmentLabel, loadTestRunId])
   const navigate = useNavigate()
   const location = useLocation()
   const layout = useResponsiveLayout()
@@ -101,7 +118,7 @@ export default function Layout() {
 
   useEffect(() => {
     const baseTitle = '滨湖智慧平台'
-    document.title = isShadow ? `${baseTitle} · ${environmentLabel}` : baseTitle
+    document.title = isShadow ? `${baseTitle}，${environmentLabel}` : baseTitle
     return () => { document.title = baseTitle }
   }, [isShadow, environmentLabel])
 
@@ -120,11 +137,11 @@ export default function Layout() {
   }
 
   return (
-    <div className={`app-shell app-shell--${layout.mode} ${isShadow ? 'app-shell--shadow' : ''} flex`}>
+    <div ref={shellRef} className={`app-shell app-shell--${layout.mode} ${isShadow ? 'app-shell--shadow' : ''} flex`}>
       {isShadow && (
-        <div className="shadow-environment-banner" role="status">
+        <div ref={environmentBannerRef} className="shadow-environment-banner" role="status">
           <strong>{environmentLabel || '影子压测环境'}</strong>
-          <span>{environment === 'shadow' ? '全部为虚构数据' : environment === 'staging' ? '脱敏验证数据' : '虚构开发数据'} · 不会写入正式业务</span>
+          <span>{environment === 'shadow' ? '全部为虚构数据' : environment === 'staging' ? '脱敏验证数据' : '虚构开发数据'}，不会写入正式业务</span>
           {loadTestRunId && <span>运行编号：{loadTestRunId}</span>}
         </div>
       )}
@@ -215,7 +232,6 @@ export default function Layout() {
         )}
       </header>
 
-      {!mobile && <OnlinePresenceIndicator />}
       <FloatingActionMenu>
         <AdminTaskQueueFloat />
         <MyTaskHistoryFloat />
@@ -319,7 +335,7 @@ export default function Layout() {
               >
                 <div className="truncate text-sm font-semibold text-slate-800">{getUserDisplayName(user)}</div>
                 <div className="mt-0.5 truncate text-xs text-slate-500">
-                  {user.username} · {user.permission_group?.name || ROLE_LABELS[user.role] || user.role}
+                  {user.username}，{user.permission_group?.name || ROLE_LABELS[user.role] || user.role}
                 </div>
                 {isShadow && <div className="mt-0.5 truncate text-[10px] font-semibold text-orange-700">{environmentLabel}</div>}
               </button>
@@ -338,7 +354,8 @@ export default function Layout() {
       </aside>
 
       <main ref={mainRef} className="min-w-0 flex-1 overflow-auto">
-        <div className={`app-content p-4 pt-[72px] md:p-6 ${
+        {!mobile && <div className="desktop-app-toolbar"><OnlinePresenceIndicator /></div>}
+        <div className={`app-content p-4 md:p-6 ${
           mobileNavigationMode === 'dock'
             ? 'app-content--mobile-dock'
             : ''

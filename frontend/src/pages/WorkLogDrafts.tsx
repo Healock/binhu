@@ -216,7 +216,6 @@ export default function WorkLogDrafts() {
       {contextHolder}
       <PageHeader
         title="工作日志草稿"
-        description="集中查看、打开和删除已经创建的日报草稿"
         actions={(
           <Button
             type="primary"

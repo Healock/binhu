@@ -15,21 +15,23 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.flink.api.common.state.CheckpointListener;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.functions.sink.RichSinkFunction;
 import org.apache.flink.types.Row;
 import redis.clients.jedis.JedisPooled;
 
 /** Writes encrypted task snapshots and HMAC-only indexes to isolated Redis. */
-public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
+public final class TaskReadModelRedisSink extends RichSinkFunction<Row> implements CheckpointListener {
     private static final long serialVersionUID = 1L;
+    private static final long CHECKPOINT_LEASE_SECONDS = 45;
     private static final Set<String> CHANGED_FIELDS = Set.of(
         "address", "community", "inspector", "check_result", "task_state",
         "small_community", "person_tags", "task_graph", "online_summary");
     private static final Set<String> SOURCE_TABLES = Set.of(
         "t_fullchain", "t_rental_check", "t_police_stats", "t_suspect_unrevoked",
         "t_suspect_return", "t_delivery_industry", "t_group_rental",
-        "t_suzhou_police", "t_traffic_police");
+        "t_suzhou_police", "t_traffic_police", "t_suspect_missing_registration");
     private static final Set<String> VIEW_DOMAINS = Set.of(
         "address_match", "watch", "qmf", "residence", "registration", "review", "task_graph");
     private static final Map<String, Set<String>> STATE_ENUMS = Map.of(
@@ -95,7 +97,14 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
         local revision = tonumber(ARGV[1])
         if redis.call('HGET',KEYS[1],'event_id') == ARGV[2] then return 'duplicate' end
         if revision < old then return 'stale' end
-        if revision == old and old >= 0 then return 'revision_conflict' end
+        if revision == old and old >= 0 then
+          local stored = redis.call('HMGET',KEYS[1],'source_id','tombstone','row_group_token','snapshot_fingerprint')
+          if ARGV[4] == '0' and stored[1] == ARGV[14] and stored[2] == ARGV[4]
+              and stored[3] == ARGV[17] and ARGV[19] ~= '' and stored[4] == ARGV[19] then
+            return 'duplicate'
+          end
+          return 'revision_conflict'
+        end
         local prefix = ARGV[16]
         local old_group = redis.call('HGET',KEYS[1],'row_group_token') or ''
         local old_source_id = redis.call('HGET',KEYS[1],'source_id') or ''
@@ -190,7 +199,8 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
           'revision',ARGV[1],'event_id',ARGV[2],'command_id',ARGV[3],
           'source_id',ARGV[14],'tombstone',ARGV[4],
           'ciphertext',ARGV[7],'aad',ARGV[8],'nonce',ARGV[9],
-          'ciphertext_sha256',ARGV[10],'key_version',ARGV[11],'updated_at',ARGV[6])
+          'ciphertext_sha256',ARGV[10],'key_version',ARGV[11],'updated_at',ARGV[6],
+          'snapshot_fingerprint',ARGV[19])
         if ARGV[4] == '1' then
           redis.call('HSET',KEYS[1],'tombstone','1','ciphertext','','aad','','nonce','',
             'ciphertext_sha256','','key_version','','row_group_token','','community_token','')
@@ -210,7 +220,7 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
           redis.call('ZADD',members_key,0,source_member)
           redis.call('ZADD',prefix .. ':gidx:all',1,new_group)
           add_group_community(new_group,new_community,ARGV[5])
-          for i=19,#ARGV do
+          for i=20,#ARGV do
             local separator=string.find(ARGV[i],'|',1,true)
             local key=string.sub(ARGV[i],1,separator-1)
             redis.call('ZADD',key,revision,ARGV[5])
@@ -300,12 +310,13 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
             || !uuid(eventId) || !uuid(commandId) || !uuid(operationId)) {
             throw new IllegalArgumentException("task read-model event contract invalid");
         }
-        if (!(changedFieldsValue instanceof List<?> changedFieldsList) || changedFieldsList.isEmpty()) {
+        // Flink Table ARRAY<STRING> is carried as String[] in an external Row.
+        if (!(changedFieldsValue instanceof String[] changedFieldsArray) || changedFieldsArray.length == 0) {
             throw new IllegalArgumentException("task read-model changed fields missing");
         }
         Set<String> changedFields = new HashSet<>();
-        for (Object value : changedFieldsList) {
-            if (!(value instanceof String) || !CHANGED_FIELDS.contains(value) || !changedFields.add((String) value)) {
+        for (String value : changedFieldsArray) {
+            if (value == null || !CHANGED_FIELDS.contains(value) || !changedFields.add(value)) {
                 throw new IllegalArgumentException("task read-model changed fields invalid");
             }
         }
@@ -333,6 +344,7 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
         boolean deleted = "task.deleted".equals(eventType) || "task.archived".equals(eventType);
         String rowGroupToken = "";
         String communityToken = "";
+        String snapshotFingerprint = "";
         String ciphertext = "", aad = "", nonce = "", digest = "", keyVersion = "";
         Set<String> indexKeys = new HashSet<>();
         if (!deleted) {
@@ -376,7 +388,12 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(encryptionKey, "AES"),
                 new GCMParameterSpec(128, Base64.getUrlDecoder().decode(pad(nonce))));
             cipher.updateAAD(aadBytes);
-            JsonNode snapshot = mapper.readTree(cipher.doFinal(sealed));
+            byte[] plaintext = cipher.doFinal(sealed);
+            JsonNode snapshot = mapper.readTree(plaintext);
+            // The writer encrypts canonical JSON; nonce and event AAD vary across equivalent writes.
+            snapshotFingerprint = hex(hmac(indexKey, join(
+                ("task-snapshot-replay\0" + runId + "\0" + taskId + "\0").getBytes(StandardCharsets.UTF_8),
+                plaintext)));
             if (schemaVersion == 4) {
                 rowGroupToken = legacyRowGroupToken(taskIdentity[0], snapshot);
             }
@@ -406,6 +423,7 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
         args.add(prefix);
         args.add(rowGroupToken);
         args.add(deleted ? "" : communityToken);
+        args.add(snapshotFingerprint);
         indexKeys.stream().sorted().forEach(key -> args.add(key + "|"));
         Object result = redis.eval(APPLY, List.of(taskKey, indexesKey, watermarkKey), args);
         if ("revision_conflict".equals(result)) {
@@ -486,6 +504,12 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
         if ("revision_conflict".equals(result)) {
             throw new IllegalStateException("task view-state revision conflict");
         }
+    }
+
+    @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        String key = "binhu:task-rm:v4:" + environment + ":" + runId + ":flink-checkpoint";
+        redis.setex(key, CHECKPOINT_LEASE_SECONDS, runId);
     }
 
     @Override
@@ -571,6 +595,9 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> {
                 fields = List.of("身份证号", "联系号码", "下发日期");
             }
             case "t_traffic_police" -> { parser = "交通涉警"; fields = List.of("身份证号", "联系号码", "下发日期"); }
+            case "t_suspect_missing_registration" -> {
+                parser = "疑似漏登记"; fields = List.of("身份证号", "下发日期");
+            }
             default -> throw new IllegalArgumentException("legacy task parser unavailable");
         }
         StringBuilder key = new StringBuilder();

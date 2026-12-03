@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from deploy.environments.event_pipeline import flink_sql, flink_submission
@@ -457,14 +458,15 @@ CREATE TABLE dev_online_source_projection (
         stale_monitor = job("dev-20260915-dualtrack-monitor")
         stale_task_run = job("dev-20261107-taskreadmodel14")
         restarting_task_run = job("dev-20261107-taskreadmodel13", state="RESTARTING")
+        rollout_trial = job("dev-20261126-prdprep01", state="RESTARTING")
         other_dev_job = job("dev-20260915-metadata08")
         active, stale = flink_submission.partition_active_jobs(
-            [current, stale_monitor, stale_task_run, restarting_task_run, other_dev_job], RUN_ID
+            [current, stale_monitor, stale_task_run, restarting_task_run, rollout_trial, other_dev_job], RUN_ID
         )
         self.assertEqual([item["jid"] for item in active], [current["jid"]])
         self.assertEqual(
-            [item["jid"] for item in stale],
-            [stale_monitor["jid"], stale_task_run["jid"], restarting_task_run["jid"]],
+            [item["name"] for item in stale],
+            [item["name"] for item in (stale_monitor, stale_task_run, restarting_task_run, rollout_trial)],
         )
 
         finished = job("dev-20260915-dualtrack-monitor")
@@ -476,6 +478,13 @@ CREATE TABLE dev_online_source_projection (
         finished_task_run = job("dev-20261107-taskreadmodel12", state="FINISHED")
         _, stale = flink_submission.partition_active_jobs([finished_task_run], RUN_ID)
         self.assertEqual(stale, [])
+
+        canceled_current = job(RUN_ID, state="CANCELED")
+        active, stale = flink_submission.partition_active_jobs([canceled_current, current], RUN_ID)
+        self.assertEqual(active, [current])
+        self.assertEqual(stale, [])
+        client = SimpleNamespace(overview=lambda: [canceled_current])
+        flink_submission.wait_for_job_absent(client, RUN_ID)
 
     def test_runtime_requires_one_matching_job_with_both_sinks_and_group(self):
         report = flink_submission.validate_runtime(
@@ -503,11 +512,13 @@ CREATE TABLE dev_online_source_projection (
             def overview(self):
                 self.calls += 1
                 if self.calls == 1:
-                    return [job("dev-20260915-dualtrack-monitor")]
+                    return [job("dev-20260915-dualtrack-monitor", state="CANCELLING")]
                 return []
 
+        client = Client()
         with patch.object(flink_submission.time, "sleep"):
-            flink_submission.wait_for_stale_clear(Client(), RUN_ID, timeout=2)
+            flink_submission.wait_for_stale_clear(client, RUN_ID, timeout=2)
+        self.assertEqual(client.calls, 2)
         with self.assertRaisesRegex(ValueError, "exactly one"):
             duplicate = job()
             flink_submission.validate_runtime([duplicate, duplicate], [f"{RUN_ID}-flink"], RUN_ID)

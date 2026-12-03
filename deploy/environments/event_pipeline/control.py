@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -384,12 +384,11 @@ def _manifest() -> dict:
     return value
 
 
-def _active_flink_job(run_id: str) -> tuple[flink_submission.FlinkRest, str | None]:
+def _active_flink_job(run_id: str, manifest: dict) -> tuple[flink_submission.FlinkRest, str | None]:
     client = flink_submission.FlinkRest(FLINK_JOBMANAGER)
     overview = flink_submission.wait_for_rest(client)
-    terminal_states = {"CANCELED", "FAILED", "FINISHED"}
-    current = [job for job in overview if job.get("name") == run_id]
-    active_current = [job for job in current if job.get("state") not in terminal_states]
+    terminal_states = flink_submission.TERMINAL_JOB_STATES
+    active_current, _ = flink_submission.partition_active_jobs(overview, run_id)
     other_active = [
         job for job in overview
         if job.get("state") not in terminal_states
@@ -399,14 +398,15 @@ def _active_flink_job(run_id: str) -> tuple[flink_submission.FlinkRest, str | No
         raise ValueError("Dev pause found conflicting Flink jobs")
     if not active_current:
         return client, None
-    if len(current) != 1 or active_current[0].get("state") != "RUNNING":
+    if active_current[0].get("state") != "RUNNING":
         raise ValueError("Dev pause requires one running Flink job")
     job_id = str(active_current[0].get("jid", ""))
     if not job_id:
         raise ValueError("Dev pause requires one running Flink job")
     details = client.details(job_id)
     try:
-        flink_submission.validate_job_graph(details, run_id, flink_submission.EXPECTED_SINKS)
+        identity = _validate_flink_sql(manifest)
+        flink_submission.validate_job_graph(details, run_id, identity["sinks"])
     except ValueError as exc:
         raise ValueError("Dev pause runtime state mismatch") from exc
     return client, job_id
@@ -512,6 +512,50 @@ def _pause_evidence_directory(pause_id: str) -> Path:
     return path
 
 
+def _recover_canceled_pause(client: flink_submission.FlinkRest, run_id: str, pause_id: str,
+                            evidence: Path) -> tuple[str, dict]:
+    """Finish the same pause after cancellation succeeded but confirmation failed."""
+    if (evidence.is_symlink() or not evidence.is_dir()
+            or (evidence / "pause.json").exists() or (evidence / "pause.json").is_symlink()):
+        raise ValueError("Dev pause evidence already exists")
+    records = []
+    for name in ("started.json", "pause-failure.json"):
+        path = evidence / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Dev pause evidence identity mismatch")
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ValueError("Dev pause evidence identity mismatch") from None
+        if (not isinstance(record, dict) or record.get("environment") != "development"
+                or record.get("project") != PROJECT or record.get("run_id") != run_id
+                or record.get("pause_id") != pause_id):
+            raise ValueError("Dev pause evidence identity mismatch")
+        records.append(record)
+    started, failed = records
+    job_id = started.get("job_id")
+    if (started.get("phase") != "savepoint" or failed.get("phase") != "job_stop"
+            or not isinstance(job_id, str) or not re.fullmatch(r"[0-9a-f]{32}", job_id)):
+        raise ValueError("Dev pause evidence identity mismatch")
+    jobs = client.overview()
+    if (any(job.get("state") not in flink_submission.TERMINAL_JOB_STATES for job in jobs)
+            or not any(job.get("jid") == job_id and job.get("name") == run_id
+                       and job.get("state") == "CANCELED" for job in jobs)):
+        raise ValueError("Dev pause runtime state mismatch")
+    target = flink_submission.savepoint_target(run_id, pause_id)
+    directory = urlsplit(target).path
+    metadata = _run_checked([
+        "docker", "exec", FLINK_JOBMANAGER, "find", directory, "-mindepth", "2",
+        "-maxdepth", "2", "-type", "f", "-name", "_metadata", "-size", "+0c",
+    ]).stdout.splitlines()
+    if len(metadata) != 1:
+        raise ValueError("Dev pause evidence identity mismatch")
+    location = flink_submission.validate_savepoint_location(
+        run_id, pause_id, "file://" + str(PurePosixPath(metadata[0]).parent),
+    )
+    return job_id, {"status": "COMPLETED", "location": location}
+
+
 def pause(run_id: str, pause_id: str) -> dict:
     """Save Flink state, stop only Dev event-pipeline services, and retain volumes."""
     if environment_for_run_id(run_id) != "development":
@@ -523,31 +567,41 @@ def pause(run_id: str, pause_id: str) -> dict:
     manifest = _manifest()
     if manifest.get("run_id") != run_id:
         raise ValueError("current Dev run is not active")
-    evidence = _pause_evidence_directory(pause_id)
+    evidence = PAUSE_EVIDENCE_ROOT / pause_id
+    if PAUSE_EVIDENCE_ROOT.is_symlink():
+        raise ValueError("Dev pause evidence identity mismatch")
+    recovering = evidence.exists() or evidence.is_symlink()
+    if not recovering:
+        evidence = _pause_evidence_directory(pause_id)
     phase = "preflight"
     workers_stopped = False
     try:
         checkpoint_report = checkpoint.measure()
         if not checkpoint_report.get("ownership_verified"):
             raise ValueError("Dev pause runtime state mismatch")
-        client, job_id = _active_flink_job(run_id)
+        client, job_id = _active_flink_job(run_id, manifest)
+        savepoint = None
+        if recovering:
+            if job_id is not None:
+                raise ValueError("Dev pause runtime state mismatch")
+            job_id, savepoint = _recover_canceled_pause(client, run_id, pause_id, evidence)
+        else:
+            _write_private_json(evidence / "started.json", {
+                "environment": "development", "project": PROJECT,
+                "run_id": run_id, "pause_id": pause_id,
+                "phase": "savepoint" if job_id else "no_active_job",
+                "job_id": job_id,
+            })
         recovery_mode = "savepoint" if job_id else "kafka_offsets"
-        location = flink_submission.savepoint_target(run_id, pause_id) if job_id else None
-        _write_private_json(evidence / "started.json", {
-            "environment": "development", "project": PROJECT,
-            "run_id": run_id, "pause_id": pause_id,
-            "phase": "savepoint" if job_id else "no_active_job",
-            "job_id": job_id,
-        })
 
         phase = "worker_stop"
         workers_stopped = True
         _compose_action(ROOT / "compose.json", "stop",
                         PIPELINE_WORKER_SERVICES + COMPARISON_SERVICES)
 
-        savepoint = None
-        if job_id:
+        if job_id and savepoint is None:
             phase = "savepoint"
+            location = flink_submission.savepoint_target(run_id, pause_id)
             trigger_id = client.trigger_savepoint(job_id, location)
             savepoint = flink_submission.wait_for_savepoint(client, job_id, trigger_id, location)
 
@@ -585,7 +639,8 @@ def pause(run_id: str, pause_id: str) -> dict:
                 restarted = True
             except Exception:
                 restarted = False
-        _write_private_json(evidence / "pause-failure.json", {
+        filename = f"pause-retry-failure-{time.time_ns()}.json" if recovering else "pause-failure.json"
+        _write_private_json(evidence / filename, {
             "environment": "development", "project": PROJECT,
             "run_id": run_id, "pause_id": pause_id,
             "phase": phase, "error_code": safe_control_failure_detail(error),
@@ -600,7 +655,7 @@ def pause(run_id: str, pause_id: str) -> dict:
         raise
 
 
-def resume(run_id: str, pause_id: str) -> dict:
+def resume(run_id: str, pause_id: str, candidate_jar: Path) -> dict:
     """Restart retained Dev resources using the recorded savepoint or Kafka offsets."""
     if environment_for_run_id(run_id) != "development":
         raise ValueError("Dev resume requires a paused run")
@@ -620,7 +675,7 @@ def resume(run_id: str, pause_id: str) -> dict:
         if measured.get("run_id") != run_id:
             raise ValueError("Dev resume runtime validation failed")
         _validate_flink_compose()
-        _validate_flink_sql(manifest)
+        identity = _validate_flink_sql(manifest)
         kafka_compose.measure()
         _verify_checkpoint_volume_exists()
         phase = "eventbus_start"
@@ -646,7 +701,8 @@ def resume(run_id: str, pause_id: str) -> dict:
         if other_active or len(current) > 1:
             raise ValueError("Dev resume runtime validation failed")
         if not current:
-            jar_id = client.upload_jar("/opt/flink/usrlib/dev-pipeline-job.jar")
+            _copy_flink_jar(candidate_jar)
+            jar_id = client.upload_jar(FLINK_CANDIDATE_JAR)
             if expected_location:
                 submitted_job_id = client.run_jar(
                     jar_id, run_id, savepoint_path=expected_location,
@@ -654,9 +710,8 @@ def resume(run_id: str, pause_id: str) -> dict:
             else:
                 submitted_job_id = client.run_jar(jar_id, run_id)
         verified = flink_submission.wait_for_runtime(
-            client, run_id, lambda: _consumer_groups(
-                DomainPipelineOrchestrator("development", run_id).plan().consumer_groups
-            ), expected_sinks=flink_submission.EXPECTED_SINKS,
+            client, run_id, lambda: _consumer_groups(identity["consumer_groups"]),
+            expected_sinks=identity["sinks"],
         )
         result = {
             "environment": "development", "project": PROJECT,
@@ -835,19 +890,37 @@ def _build_candidate_flink_jar(source: Path) -> dict[str, str]:
     if source.is_symlink() or not source.is_file() or source.name != "PipelineJob.java":
         raise ValueError("current Dev PipelineJob.java is missing")
     jar_source = source.parents[3] / "pipeline-job.jar"
-    if jar_source.is_symlink() or not jar_source.is_file():
-        raise ValueError("current Dev PipelineJob compilation failed")
-    _run_checked(["docker", "cp", str(jar_source), f"{FLINK_JOBMANAGER}:{FLINK_CANDIDATE_JAR}"])
-    digest = _run_checked([
-        "docker", "exec", FLINK_JOBMANAGER, "sha256sum", FLINK_CANDIDATE_JAR
-    ]).stdout.split(maxsplit=1)[0]
-    if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise ValueError("current Dev PipelineJob compilation failed")
+    digest = _copy_flink_jar(jar_source)
     return {
         "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
         "jar_sha256": digest,
         "container_path": FLINK_CANDIDATE_JAR,
     }
+
+
+def _copy_flink_jar(jar_source: Path) -> str:
+    if jar_source.is_symlink() or not jar_source.is_file():
+        raise ValueError("current Dev PipelineJob compilation failed")
+    expected = hashlib.sha256(jar_source.read_bytes()).hexdigest()
+    _run_checked(["docker", "cp", str(jar_source), f"{FLINK_JOBMANAGER}:{FLINK_CANDIDATE_JAR}"])
+    digest = _run_checked([
+        "docker", "exec", FLINK_JOBMANAGER, "sha256sum", FLINK_CANDIDATE_JAR
+    ]).stdout.split(maxsplit=1)[0]
+    if digest != expected:
+        raise ValueError("current Dev PipelineJob compilation failed")
+    return digest
+
+
+def _migrate_delivery_index(evidence: Path) -> None:
+    migration = subprocess.run(["docker", "compose", "-f", str(ROOT / "compose.json"),
+                                "run", "--rm", "--no-deps", "relay", "python", "-m",
+                                "event_pipeline.delivery_schema_migrate"],
+                               capture_output=True, text=True, timeout=90)
+    migration_path = evidence / "delivery-index-migration.log"
+    migration_path.write_text(migration.stdout + "\n" + migration.stderr)
+    migration_path.chmod(0o600)
+    if migration.returncode:
+        raise ValueError("Dev delivery index migration failed")
 
 
 def _submit_and_verify_flink(manifest: dict, evidence: Path) -> dict:
@@ -869,12 +942,14 @@ def _submit_and_verify_flink(manifest: dict, evidence: Path) -> dict:
     stale_path.chmod(0o600)
     for item in stale:
         jid = str(item.get("jid", ""))
-        if jid:
+        if jid and item.get("state") != "CANCELLING":
             client.cancel(jid)
     if stale:
         flink_submission.wait_for_stale_clear(client, manifest["run_id"])
     if len(current) not in (0, 1):
         raise ValueError("Dev Flink current run has an incomplete job set")
+    # Drain the old JDBC job before opening the migration connection.
+    _migrate_delivery_index(evidence)
     if len(current) == 0:
         slot_readiness = flink_submission.wait_for_taskmanager_slots(client)
         readiness_path = evidence / "flink-taskmanager-readiness.json"
@@ -1026,15 +1101,6 @@ def apply():
     topics_path = evidence / "online-summary-topics.json"
     topics_path.write_text(json.dumps({"environment": "development", "topics": summary_topics}, indent=2) + "\n")
     topics_path.chmod(0o600)
-    migration = subprocess.run(["docker", "compose", "-f", str(ROOT / "compose.json"),
-                                "run", "--rm", "--no-deps", "relay", "python", "-m",
-                                "event_pipeline.delivery_schema_migrate"],
-                               capture_output=True, text=True, timeout=90)
-    migration_path = evidence / "delivery-index-migration.log"
-    migration_path.write_text(migration.stdout + "\n" + migration.stderr)
-    migration_path.chmod(0o600)
-    if migration.returncode:
-        raise ValueError("Dev delivery index migration failed")
     flink = _submit_and_verify_flink(manifest, evidence)
     return {**report, "startup_requested": True, "retired_comparison_services": retired_comparison,
             "flink": flink, "acceptance": "pending"}
@@ -1045,8 +1111,11 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=("measure", "apply", "pause", "resume"))
     parser.add_argument("run_id", nargs="?")
     parser.add_argument("pause_id", nargs="?")
+    parser.add_argument("--candidate-jar", type=Path)
     args = parser.parse_args()
     try:
+        if (args.mode == "resume") != (args.candidate_jar is not None):
+            raise ValueError("Dev resume requires the candidate Flink artifact")
         if args.mode in {"measure", "apply"} and (args.run_id or args.pause_id):
             raise ValueError("invalid Dev control arguments")
         if args.mode in {"pause", "resume"} and (not args.run_id or not args.pause_id):
@@ -1058,7 +1127,7 @@ if __name__ == "__main__":
         elif args.mode == "pause":
             result = pause(args.run_id, args.pause_id)
         else:
-            result = resume(args.run_id, args.pause_id)
+            result = resume(args.run_id, args.pause_id, args.candidate_jar)
         print(json.dumps(result, sort_keys=True))
     except Exception as error:
         print(json.dumps({

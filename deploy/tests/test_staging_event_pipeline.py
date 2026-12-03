@@ -537,6 +537,40 @@ class StagingArchitectureSwitchTests(unittest.TestCase):
                     "binhu-staging-event-pipeline-stg-20260920-01", timeout=180,
                 )
 
+    def test_internal_network_recovery_accepts_only_matching_candidate_members(self):
+        spec = staging_compose.compose(images(), RUN_ID)
+        name = staging_compose.network_for(RUN_ID)
+        container_id = "a" * 64
+        service = "staging-derived-mysql"
+        member = f"{spec['name']}-{service}-1"
+        labels = spec["services"][service]["labels"]
+        network = {"Name": name, "Driver": "bridge", "Internal": True, "Labels": labels,
+                   "Containers": {container_id: {"Name": member}}}
+        container = {"Id": container_id, "Name": "/" + member,
+                     "Image": spec["services"][service]["image"], "Config": {"Labels": {
+                         **labels, "com.docker.compose.project": spec["name"],
+                         "com.docker.compose.service": service,
+                     }}}
+        with patch.object(staging_control, "_docker_json", side_effect=[[network], [container]]):
+            self.assertEqual(staging_control._ensure_internal_network(RUN_ID, spec), network)
+        for identity, mismatched in (
+            ("image", {**container, "Image": images()["worker"]}),
+            ("run", {**container, "Config": {"Labels": {
+                **container["Config"]["Labels"], "binhu.run_id": "STG-20260920-02",
+            }}}),
+        ):
+            with self.subTest(identity=identity), patch.object(
+                staging_control, "_docker_json", side_effect=[[network], [mismatched]],
+            ):
+                with self.assertRaisesRegex(ValueError, "staging_internal_network_member_identity_mismatch"):
+                    staging_control._ensure_internal_network(RUN_ID, spec)
+
+        network["Containers"][container_id]["Name"] = f"{spec['name']}-backend-outbox-relay-1"
+        with patch.object(staging_control, "_docker_json", return_value=[network]) as inspect:
+            with self.assertRaisesRegex(ValueError, "staging_internal_network_member_identity_mismatch"):
+                staging_control._ensure_internal_network(RUN_ID, spec)
+            inspect.assert_called_once_with(["docker", "network", "inspect", name])
+
     def test_service_health_wait_returns_aggregate_status(self):
         with patch.object(staging_control, "_docker_json", return_value=[{
             "State": {"Status": "running", "Health": {"Status": "healthy"}},
@@ -1570,6 +1604,25 @@ class StagingEventPipelineCandidateTests(unittest.TestCase):
         for run_id in ("STG-20261007-03", "STG-20261029-02"):
             with self.subTest(run_id=run_id), self.assertRaises(SystemExit):
                 staging_gateway.retire(run_id)
+
+    def test_superseded_retirement_rejects_active_or_newer_run_before_docker(self):
+        active = "STG-20261128-01"
+        state = {"environment": "staging", "run_id": active, "started": True,
+                 "project": f"binhu-staging-event-pipeline-{active.lower()}"}
+        with (patch.dict(staging_gateway.os.environ, {}, clear=True),
+              patch.object(staging_gateway, "_retirement_file", return_value=state),
+              patch.object(staging_gateway, "_retirement_run") as docker):
+            for target in (active, "STG-20261129-01"):
+                with self.subTest(target=target), self.assertRaisesRegex(ValueError, "identity_mismatch"):
+                    staging_gateway.retire_superseded(target)
+            docker.assert_not_called()
+
+    def test_superseded_retirement_cannot_be_called_via_deploy_sudo(self):
+        with (patch.dict(staging_gateway.os.environ, {"SUDO_USER": "binhu-staging-deploy"}),
+              patch.object(staging_gateway, "_retirement_file") as read):
+            with self.assertRaises(SystemExit):
+                staging_gateway.retire_superseded("STG-20261127-02")
+            read.assert_not_called()
 
     def test_retirement_sudoers_has_no_wildcard(self):
         install = (

@@ -268,10 +268,10 @@ export default function CodeSummary() {
 
   return (
     <div className="app-page min-w-0">
-      <PageHeader title="平安码/管家码汇总" description="按日期查看平安码和管家码去重后的扫码、指令和登记指标" />
+      <PageHeader title="平安码/管家码汇总" />
       <ExternalDataPanel
         title="平安码与管家码数据获取"
-        description="来源数据只在服务器端读取；获取失败不会覆盖已保存的每日快照。"
+        help="读取失败会保留已保存的每日快照。"
         actions={canFetch ? <><Button onClick={() => navigate('/data-upload?tab=external')}>前往数据上传中心读取</Button><Button onClick={() => void handleExport()}>导出 XLSX</Button></> : <Button onClick={() => void handleExport()}>导出 XLSX</Button>}
         controls={<label><span>业务日期范围</span><RangePicker
           value={range}
@@ -296,7 +296,7 @@ export default function CodeSummary() {
         progress={fetchJob && (fetchJob.status === 'queued' || fetchJob.status === 'running') ? {
           label: '后台获取任务',
           status: fetchJob.status === 'queued' ? '等待执行' : '执行中',
-          detail: `${fetchJob.message || fetchJob.phase}${fetchJob.total ? ` · ${fetchJob.current}/${fetchJob.total}` : ''}`,
+          detail: `${fetchJob.message || fetchJob.phase}${fetchJob.total ? `，${fetchJob.current}/${fetchJob.total}` : ''}`,
           percent: fetchJob.progress ?? 0,
         } : undefined}
       >
@@ -337,7 +337,7 @@ export default function CodeSummary() {
           </Panel>
         )}
       </ExternalDataPanel>
-      <Panel title={source === 'peace' ? '平安码宽表' : '管家码宽表'}>
+      <Panel title={source === 'peace' ? '平安码明细' : '管家码明细'}>
         <Tabs activeKey={source} items={SOURCE_OPTIONS.map(item => ({ key: item.value, label: item.label }))} onChange={value => setSource(value as CodeSummarySource)} />
         {source === 'peace' && <Alert className="mb-3" type="info" showIcon message="新增登记数按全链条创建时间和核查结果实时统计；当天数据可能随核查进度变化。" />}
         <Spin spinning={loading}>

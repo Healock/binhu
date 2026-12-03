@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 
+from .projection_definitions import projection_schema_statements
 from .runtime import backend_relay_configuration, configuration
 from .services.kafka_delivery_store import SCHEMA_SQL
 from .flink_sql import render
@@ -21,6 +22,7 @@ PROJECT = "binhu-development-pipeline"
 # hashes instead of accidentally importing an older copy from that image.
 WORKER_CANDIDATE_MODULES = {
     "runtime.py": "runtime.py",
+    "projection_definitions.py": "projection_definitions.py",
     "identity.py": "identity.py",
     "domain_pipeline.py": "domain_pipeline.py",
     "schema_registry.py": "schema_registry.py",
@@ -35,12 +37,12 @@ WORKER_CANDIDATE_MODULES = {
     "online_summary_fact_relay.py": "services/online_summary_fact_relay.py",
 }
 COMMON_WORKER_MODULES = frozenset(WORKER_CANDIDATE_MODULES) - {
-    "business_bridge.py", "backend_outbox_relay.py",
+    "business_bridge.py", "backend_outbox_relay.py", "projection_definitions.py",
     "online_summary_event.py", "online_summary_fact_relay.py",
 }
 WORKER_SERVICE_MODULES = {
     name: COMMON_WORKER_MODULES | extra for name, extra in {
-        "relay": set(), "bridge": set(), "python-metadata-worker": set(),
+        "relay": {"projection_definitions.py"}, "bridge": set(), "python-metadata-worker": set(),
         "dual-track-monitor": set(), "acceptance-runner": set(),
         "business-bridge": {"business_bridge.py", "online_summary_event.py"},
         "backend-outbox-relay": {"backend_outbox_relay.py", "online_summary_fact_relay.py"},
@@ -139,7 +141,8 @@ def compose(images):
             "mem_limit": "768m", "memswap_limit": "1536m", "cpus": .5,
             "healthcheck": {"test": ["CMD", "mysqladmin", "ping", "-h127.0.0.1", "--silent"],
                             "interval": "5s", "timeout": "3s", "retries": 36, "start_period": "180s"},
-            "command": ["--innodb-buffer-pool-size=128M", "--max-connections=24",
+            # Allow concurrent Flink JDBC sinks, relay pools, and acceptance probes.
+            "command": ["--innodb-buffer-pool-size=128M", "--max-connections=40",
                         # The derived Dev database keeps the controlled acceptance
                         # ledger and both projections in a shared system tablespace.
                         # 1 GiB is exhausted before the 100,000-event gate; keep a
@@ -447,6 +450,7 @@ CREATE TABLE dev_task_metadata_python_events (
  INDEX python_event_task (run_id,task_id,source_id,revision)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 """
+    sql += ";\n".join(projection_schema_statements()) + ";\n"
     services_root = Path(__file__).with_name("services")
     files = {
         "compose.json": json.dumps(spec, indent=2), "init.sql": sql,

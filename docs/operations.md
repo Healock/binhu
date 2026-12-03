@@ -4,11 +4,27 @@
 
 Dev/Staging 的指令核查验收须使用同一候选源码与加密事件合同。启动新 Backend 前先备份目标环境数据库，依次执行 `migrations.task_command_read_model` 和 `migrations.task_view_state_revisions` 的 `measure → migrate --apply → verify`；启用在线汇总时还须执行 `migrations.online_summary_fact_outbox`。这些命令不能用启动建表代替。Dev 只使用可追踪、可清理的合成数据；通过后才推进 Staging，不修改 Production。
 
+旧 Staging 缺少任务事件密钥时，先运行现有应用 `reconcile`。它在通过环境身份验证后向受保护的 `backend.env` 补一把独立密钥，并同步配置摘要。随后通过应用发布让 Backend 读取同一密钥，再准备事件管道。现有有效密钥会继续使用，证据只记录是否补齐。
+
 Staging 固定迁移入口必须绑定已完成 Staging `measure` 且仍与 Dev 验收身份一致的候选 artifact。它在 Staging 内部网络用该候选的不可变 Backend 镜像运行上述两个固定迁移模块；数据库连接身份取自已校验的 Staging 配置。`apply` 前会重测并比较摘要，再备份八库。不得用当前运行中的旧 Backend 调 `init_db()` 代替候选迁移；迁移完成并 `verify` 后，再用新的 Staging run ID 执行应用 `prepare → measure → apply → accept`。
 
-`migrations.task_read_model_backfill` 按来源 ID 每页最多 250 条读取，再写命令与 Outbox；不能在同一游标执行写入后继续读取旧结果集。回填仅发出加密事件，不直接填充 Redis；`task_read_model_activation measure` 用于对账，`verify` 会修改 Redis readiness 标记，应按写操作执行。
+`migrations.task_read_model_backfill` 按来源 ID 每页最多 250 条读取，再写命令与 Outbox；不能在同一游标执行写入后继续读取旧结果集。回填仅发出加密事件，不直接填充 Redis；`task_read_model_activation measure` 用于对账，`verify` 会修改 Redis readiness 标记，应按写操作执行。 Flink Redis sink 每次完成 checkpoint 时续期当前环境和运行编号的 45 秒标记。启用对账与正常读取同时要求该标记有效；作业停止或无法完成 checkpoint 时，读接口在标记过期后返回 503。此标记用于检测 Flink 失联，切换前仍须核对 Outbox backlog 和 Kafka lag。
 
-Production 的 `Deploy Production` 在应用切换前，使用本次已接受的 Staging backend 镜像和 Production Compose 配置执行 `migrations.task_command_read_model`。该步骤在八库备份完成后先核对运行环境和数据库身份，再执行 `measure → measure（apply 前复测并比较摘要）→ migrate --apply → verify`，范围固定为 `OnlineData` 与 `PlatformData`。目标身份不符、测量发生变化或验证未通过时，发布在替换应用文件和重启服务前停止；若后续应用启动失败，程序可回滚，已添加的兼容 schema 保留。此流程不迁移 `_task_view_state_revisions`，因为 Production 当前未启用指令核查 Redis 读模型。
+Staging 的读路径使用现有 `Promote immutable Staging application` 工作流的 `task-read-model` 操作。先验收同一提交的应用制品和事件管道，再依次执行 `backfill`（备份当前 Staging 数据库、设置管道运行号、发出存量快照）、`measure`（只读对账）和 `activate`（对账和 checkpoint 均通过后开启 Redis 读取）。使用同一应用、制品和管道运行编号。切换异常恢复之前的应用配置，`deactivate` 可显式关闭读路径。Staging 的应用健康验收与指令核查读写、503 和恢复验收分别记录。 首次回填支持从原有 96 MiB 或 512 MiB 配置升级。主机有至少 8 GiB 可用内存时，将 Staging 应用 Redis 上限调整为 3 GiB，容器上限为 6 GiB，以容纳回填事件和两代任务索引。仅重建 Staging Redis 容器并继续使用原有 AOF 卷，核对 Redis 实际容量及应用健康，重接已有管道访问网络。配置副本和回滚结果保存在私有回填证据；恢复失败须先处理 Staging Redis，再重试回填。
+
+Staging 存量回填最多运行 4 小时，后端容器内先执行超时退出，外层 SSH 等待退出结果和投递器恢复。每 250 条提交一次。回填中断后使用同一运行编号重试，已提交的任务版本会跳过。若证据为 `transport_timeout`，先确认容器内回填进程已退出，再重试。回填期间匹配该库的投递器暂时停止，页面继续使用原读路径。
+
+存量回填事件在 Outbox 与 Redis Stream 中保留来源运行号。转发程序核对运行号和确定性事件 ID，丢弃其他运行的回填及缺少来源运行号的旧回填事件。日常业务事件继续使用当前管道。Flink 仅在来源、版本、任务组和快照指纹一致时视不同事件 ID 为等价重投；同版本内容变化或删除冲突仍会阻断。遇到旧运行的回填已进入当前 Kafka 或 Redis 时，保留该运行证据，用新运行号和已修复制品重建后再核对对账，无需清空旧运行的数据。
+
+Dev 和 Staging 的 Backend Outbox 投递器在 Redis 逐条确认后按领取批次提交成功状态，失败项各自记录重试时间。领取按既有队列索引顺序分页，分别处理租约过期、已到重试时间和待投递事件，避免存量回填时对整个待投递集合排序。任务投递器的 MySQL 连接使用 READ COMMITTED，单次行锁等待上限为 5 秒。遇到锁等待超时或死锁时回滚本次事务，记录固定原因码并继续轮询。若状态事务提交失败，租约过期后可按原事件 ID 重投。回填结束后分别核对 MySQL 待投递量、Redis Stream 消费位置、Kafka lag 和投影对账结果。Kafka lag 为零表示消费组已读完当前投递到 Kafka 的事件。
+
+指令核查删除与归档在同一权威事务内写主任务与各附属状态的删除事件。事件使用命令已经加锁校验的来源身份及完成删除后的任务版本，因此物理移除当前来源后仍可清理 Redis 详情与附属状态索引。
+
+Staging 事件管道首次启动时，派生 MySQL 最多等待 420 秒达到健康状态。若启动中途失败，重新执行同一候选的 `apply` 会复用通过身份校验的内部网络和服务。每个已连接成员必须属于本次 Staging 运行，且服务名、Compose 项目和镜像摘要都与候选一致，发现其他成员就停止。
+
+Staging 应用更新和回滚使用最多 240 秒的健康探测窗口，以覆盖存量数据库的启动时间。探测仍需核对 Bootstrap 的环境、版本和 API 入口，并确认健康接口返回 200。超过窗口仍未就绪时保留失败证据。
+
+Production 的 `Deploy Production` 在应用切换前，使用本次已接受的 Staging backend 镜像和 Production Compose 配置执行 `migrations.task_command_read_model`。该步骤在八库备份完成后先核对运行环境和数据库身份，再执行 `measure → measure（apply 前复测并比较摘要）→ migrate --apply → verify`，范围固定为 `OnlineData` 与 `PlatformData`。目标身份不符、测量发生变化或验证未通过时，发布在替换应用文件和重启服务前停止；若后续应用启动失败，程序可回滚，已添加的兼容 schema 保留。候选包含 `migrations.task_view_state_revisions` 时，同一入口在 `OnlineData` 按相同的测量、复测、迁移和校验顺序准备 `_task_view_state_revisions`，并分别记录两项迁移证据。数据库准备完成后，Kafka/Flink 链路部署、历史回填和 Redis 对账仍须各自验证，最后才切换 Backend 读路径。
 
 Dev 沿用固定 worker 镜像时，运行时 dispatcher、业务桥、Outbox relay、事件合同和汇总合同必须由候选只读挂载并纳入 manifest 哈希。只替换 Flink JAR 或看到容器启动不代表新业务链路生效。实际验收须绑定合成任务的 command/event ID、Kafka offset、Flink checkpoint、Redis revision 和 API 读回结果，并覆盖删除、重复、乱序、故障 503 与恢复对账。
 

@@ -40,6 +40,21 @@ class EnvironmentUpdateTests(unittest.TestCase):
         for key in update.DISABLED_EXTERNAL_FLAGS:
             self.assertEqual(parse_environment(repaired)[key], 'false')
 
+    def test_staging_task_event_key_is_provisioned_once(self):
+        for original in ('APP_ENVIRONMENT=staging\n',
+                         'APP_ENVIRONMENT=staging\nTASK_EVENT_ENCRYPTION_KEY=\n'):
+            with self.subTest(original=original):
+                repaired, generated = update.ensure_staging_task_event_key(original)
+                self.assertTrue(generated)
+                self.assertGreaterEqual(len(parse_environment(repaired)['TASK_EVENT_ENCRYPTION_KEY']), 32)
+                self.assertEqual(update.ensure_staging_task_event_key(repaired), (repaired, False))
+
+    def test_staging_task_event_key_does_not_replace_invalid_existing_key(self):
+        with self.assertRaisesRegex(ValueError, 'staging_task_event_key_invalid'):
+            update.ensure_staging_task_event_key('APP_ENVIRONMENT=staging\nTASK_EVENT_ENCRYPTION_KEY=invalid\n')
+        with self.assertRaisesRegex(ValueError, 'environment_identity_mismatch'):
+            update.ensure_staging_task_event_key('APP_ENVIRONMENT=production\n')
+
     def test_image_digest_reference_accepts_qualified_compose_reference(self):
         digest = 'sha256:' + 'a' * 64
         self.assertEqual(update.image_digest_reference('binhu-backend@' + digest), digest)
@@ -48,6 +63,23 @@ class EnvironmentUpdateTests(unittest.TestCase):
     def test_image_digest_reference_rejects_mutable_or_malformed_reference(self):
         with self.assertRaisesRegex(ValueError, 'environment_image_reference_invalid'):
             image_digest_reference('binhu-backend:latest')
+
+    def test_staging_health_wait_accepts_startup_after_old_probe_limit(self):
+        healthy = {'environment': 'staging', 'version': '0.32.7', 'health': True}
+        probes = [ConnectionRefusedError()] * 48 + [healthy]
+        with patch.object(update, 'health', side_effect=probes) as probe, \
+                patch.object(update.time, 'monotonic', side_effect=range(0, 98, 2)), \
+                patch.object(update.time, 'sleep'):
+            self.assertEqual(update.wait_healthy('staging', '0.32.7'), healthy)
+        self.assertEqual(probe.call_count, 49)
+
+    def test_staging_health_wait_rejects_identity_mismatch_when_deadline_expires(self):
+        with patch.object(update, 'health', side_effect=ValueError('environment_bootstrap_mismatch')), \
+                patch.object(update.time, 'monotonic', side_effect=[0, 240]), \
+                patch.object(update.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(ValueError, 'environment_candidate_health_failed'):
+                update.wait_healthy('staging', '0.32.7')
+        sleep.assert_not_called()
 
     def test_container_baseline_marks_preexisting_restart_loop_as_unstable(self):
         container_id = 'd' * 64
@@ -250,6 +282,31 @@ class EnvironmentUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'environment_configuration_invalid'):
             parse_environment('APP_ENVIRONMENT=development\nAPP_ENVIRONMENT=production\n')
 
+    def test_reuses_verified_release_and_rejects_changed_static_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = root / 'artifact'
+            artifact.mkdir()
+            frontend = root / 'frontend'
+            frontend.mkdir()
+            (frontend / 'index.html').write_text('original', encoding='utf-8')
+            with tarfile.open(artifact / 'frontend.tar', 'w') as archive:
+                archive.add(frontend / 'index.html', arcname='index.html')
+            hashes = tree_hashes(frontend)
+            artifact_id = 'a' * 64
+            with self.assertRaisesRegex(ValueError, 'environment_static_content_mismatch'):
+                update.prepare_release_static(root, artifact, artifact_id, {})
+            release = root / 'releases' / artifact_id
+            self.assertFalse(release.exists())
+            update.prepare_release_static(root, artifact, artifact_id, hashes)
+            with patch.object(update.tarfile, 'open', side_effect=AssertionError('unexpected unpack')):
+                update.prepare_release_static(root, artifact, artifact_id, hashes)
+            index = release / 'static' / 'index.html'
+            index.write_text('changed', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'environment_static_content_mismatch'):
+                update.prepare_release_static(root, artifact, artifact_id, hashes)
+            self.assertEqual(index.read_text(encoding='utf-8'), 'changed')
+
     def test_application_update_and_failures_keep_database_and_rollback_boundaries(self):
         for environment, failure in itertools.product(
                 ('development', 'staging'), ('none', 'backup', 'health')):
@@ -294,6 +351,8 @@ class EnvironmentUpdateTests(unittest.TestCase):
                         side_effect=ValueError('unhealthy') if failure == 'health' else None,
                         return_value={'health': True}))
                     stack.enter_context(patch.object(update.time, 'sleep'))
+                    stack.enter_context(patch.object(update.time, 'monotonic',
+                                                     side_effect=itertools.count(step=2)))
                     if failure == 'none':
                         result = update.apply_environment(
                             environment, artifact, root / 'image', image['artifact_id'], evidence)

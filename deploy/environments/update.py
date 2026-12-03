@@ -7,9 +7,11 @@ import gzip
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -45,6 +47,20 @@ def add_disabled_external_flags(previous_env_text):
     added_disabled_flags = [key for key in DISABLED_EXTERNAL_FLAGS if key not in env_values]
     env_text = previous_env_text + ''.join(f'{key}=false\n' for key in added_disabled_flags)
     return env_text, added_disabled_flags
+
+
+def ensure_staging_task_event_key(env_text):
+    values = parse_environment(env_text)
+    if values.get('APP_ENVIRONMENT') != 'staging':
+        raise ValueError('environment_identity_mismatch')
+    key = values.get('TASK_EVENT_ENCRYPTION_KEY', '')
+    if key:
+        if len(key.encode('utf-8')) < 32:
+            raise ValueError('staging_task_event_key_invalid')
+        return env_text, False
+    assignment = 'TASK_EVENT_ENCRYPTION_KEY=' + secrets.token_urlsafe(48)
+    lines = [line for line in env_text.splitlines() if line != 'TASK_EVENT_ENCRYPTION_KEY=']
+    return '\n'.join([*lines, assignment]) + '\n', True
 
 
 def candidate_configuration(environment, root, manifest, compose, env_text, image):
@@ -237,13 +253,16 @@ def health(environment, version):
 
 
 def wait_healthy(environment, version):
-    for attempt in range(45):
+    # Staging can take longer to initialize the populated database during replay.
+    deadline = time.monotonic() + (240 if environment == 'staging' else 90)
+    while True:
         try:
             return health(environment, version)
         except (OSError, ValueError):
-            if attempt < 44:
-                time.sleep(2)
-    raise ValueError('environment_candidate_health_failed')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError('environment_candidate_health_failed') from None
+            time.sleep(min(2, remaining))
 
 
 def replace_file(source, destination):
@@ -352,6 +371,31 @@ def startup_failure_diagnostic(environment, root):
     return report
 
 
+def prepare_release_static(root, artifact, artifact_id, expected_hashes):
+    releases = root / 'releases'
+    release = releases / artifact_id
+    static = release / 'static'
+    if any(path.is_symlink() for path in (releases, release, static)):
+        raise ValueError('environment_release_path_invalid')
+    releases.mkdir(exist_ok=True)
+    if release.exists():
+        if not static.is_dir():
+            raise ValueError('environment_release_path_invalid')
+        if tree_hashes(static) != expected_hashes:
+            raise ValueError('environment_static_content_mismatch')
+        return
+
+    with tempfile.TemporaryDirectory(prefix='.prepare-', dir=releases) as directory:
+        candidate = Path(directory) / artifact_id
+        candidate_static = candidate / 'static'
+        candidate_static.mkdir(parents=True)
+        with tarfile.open(Path(artifact) / 'frontend.tar') as archive:
+            archive.extractall(candidate_static, filter='data')
+        if tree_hashes(candidate_static) != expected_hashes:
+            raise ValueError('environment_static_content_mismatch')
+        candidate.rename(release)
+
+
 def apply_environment(environment, artifact, image_directory, expected_id, evidence):
     import fcntl
     from .database_identity import run as verify_database_identity
@@ -393,18 +437,7 @@ def apply_environment(environment, artifact, image_directory, expected_id, evide
             write_json(evidence / 'previous-files.json', tree_hashes(previous))
             backup_databases(environment, root, manifest, evidence)
             phase = 'candidate_prepare'
-            releases = root / 'releases'
-            if releases.is_symlink():
-                raise ValueError('environment_release_path_invalid')
-            releases.mkdir(exist_ok=True)
-            release = releases / expected_id
-            release.mkdir()
-            static = release / 'static'
-            static.mkdir()
-            with tarfile.open(Path(artifact) / 'frontend.tar') as archive:
-                archive.extractall(static, filter='data')
-            if tree_hashes(static) != artifact_manifest['frontend_files']:
-                raise ValueError('environment_static_content_mismatch')
+            prepare_release_static(root, artifact, expected_id, artifact_manifest['frontend_files'])
             prepared = evidence / 'candidate'
             prepared.mkdir()
             write_json(prepared / 'compose.json', candidate)
@@ -665,6 +698,7 @@ def reconcile_staging(artifact, image_directory, expected_id, evidence):
                             })
     if not verify_database_identity(environment)['all_markers_present']:
         raise ValueError('environment_database_identity_incomplete')
+    env_text, task_event_key_provisioned = ensure_staging_task_event_key(env_text)
     evidence.mkdir(mode=0o700)
     previous = evidence / 'previous'
     previous.mkdir(mode=0o700)
@@ -700,6 +734,7 @@ def reconcile_staging(artifact, image_directory, expected_id, evidence):
             'rebound_manifest_hashes': rebound['hashes'],
             'rebound_images': rebound['images'],
             'added_disabled_flags': added_disabled_flags,
+            'task_event_key_provisioned': task_event_key_provisioned,
             'containers_or_volumes_changed': False,
             'database_identity_verified': True,
         })

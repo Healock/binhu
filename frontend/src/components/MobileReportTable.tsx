@@ -73,7 +73,7 @@ function entityLabels(row: ReportRow, titleColumns: string[]) {
     .filter(Boolean)
   return {
     primary: values[values.length - 1] || '未命名',
-    secondary: values.length > 1 ? values.slice(0, -1).join(' · ') : '',
+    secondary: values.length > 1 ? values.slice(0, -1).join('，') : '',
   }
 }
 
@@ -290,7 +290,7 @@ export default function MobileReportTable({
         open={Boolean(selectedRow)}
         onClose={() => setSelectedRow(null)}
         title={selectedRow
-          ? titleColumns.map(column => selectedRow[column]).filter(Boolean).join(' · ')
+          ? titleColumns.map(column => selectedRow[column]).filter(Boolean).join('，')
           : '统计详情'}
         extra={metric && selectedRow ? (
           <Tag color="blue">

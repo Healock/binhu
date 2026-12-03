@@ -1589,13 +1589,12 @@ export default function MobileTaskList({
                   <div className="mobile-task-item-card__footer-meta">
                     <div className="mobile-task-item-card__ownership">
                       <span title={task.community || '社区未填写'}>{task.community || '社区未填写'}</span>
-                      <span aria-hidden="true">·</span>
                       <span title={task.inspector || '待分配'}>{task.inspector || '待分配'}</span>
                     </div>
                     <div className="mobile-task-item-card__date">
                       {deadline
                         ? `截止 ${deadline}`
-                        : (task.source_count > 1 ? `${task.source_count} 条本地来源` : '点击进入处理')}
+                        : (task.source_count > 1 ? `${task.source_count} 条本地来源` : null)}
                     </div>
                   </div>
                   <MobilePhonePicker

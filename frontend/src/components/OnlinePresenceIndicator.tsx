@@ -67,7 +67,7 @@ function PresenceUsersPanel({ users }: { users: PresenceUser[] }) {
                 title={item.display_name}
                 description={(
                   <span>
-                    {[item.position, item.department].filter(Boolean).join(' · ') || '平台用户'}
+                    {[item.position, item.department].filter(Boolean).join('，') || '平台用户'}
                     <span className="ml-2 text-xs text-[var(--app-text-tertiary)]">
                       {displayLastSeen(item.last_seen_at)}
                     </span>

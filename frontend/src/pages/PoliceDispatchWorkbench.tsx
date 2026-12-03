@@ -172,11 +172,11 @@ function TaskCard({
   const address = item.original_address
     || standard['地址'] || standard['地址1'] || standard['疑似现住址'] || standard['高频抓拍小区'] || standard['简要警情及处理结果'] || ''
   const businessLabel = item.police_subtype === 'internal'
-    ? '涉警 · 所内涉警'
+    ? '涉警，所内涉警'
     : item.police_subtype === 'suzhou'
-      ? '涉警 · 苏州涉警'
+      ? '涉警，苏州涉警'
       : item.police_subtype === 'traffic'
-        ? '涉警 · 交通涉警'
+        ? '涉警，交通涉警'
         : item.target_parser || item.source_name
   return (
     <article
@@ -219,7 +219,7 @@ function TaskCard({
                 {item.duplicate_kind === 'exact' ? '同批完全重复' : '同身份证信息有差异'}
               </Tag>
             )}
-            {item.allocation_mode === 'balanced' && <Tag color="blue">模糊地址 · 平均分配</Tag>}
+            {item.allocation_mode === 'balanced' && <Tag color="blue">模糊地址，平均分配</Tag>}
             {item.suggested_action === 'manual' && <Tag color="red">需人工研判</Tag>}
           </div>
         )}
@@ -252,7 +252,7 @@ function TaskCard({
         <div className="mobile-task-analysis police-dispatch-task-card__suggestion">
           <div className="mobile-task-analysis__label">平台建议</div>
           <div className="mobile-task-analysis__value">
-            {suggestedActionName}{item.suggested_community_name ? ` · ${item.suggested_community_name}` : ''}
+            {suggestedActionName}{item.suggested_community_name ? `，${item.suggested_community_name}` : ''}
           </div>
           <div className="police-dispatch-task-card__suggestion-reason">
             {item.suggestion_reason || '等待人工判断'}
@@ -277,7 +277,6 @@ function TaskCard({
         <div className="mobile-task-item-card__footer-meta">
           <div className="mobile-task-item-card__ownership">
             <span title={communityName}>{communityName}</span>
-            <span aria-hidden="true">·</span>
             <span title={actionName}>{actionName}</span>
           </div>
           <div className="mobile-task-item-card__date">
@@ -826,8 +825,7 @@ export default function PoliceDispatchWorkbench({
       <section className="police-dispatch-workbench__hero app-card overflow-hidden p-5 shadow-lg">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="police-dispatch-workbench__eyebrow text-xs font-medium">内勤业务 · 共享队列</div>
-            <h1 className="mt-1 text-xl font-semibold">{analysisOnly ? '未下发数据研判' : '下发任务处理'}</h1>
+            <h1 className="text-xl font-semibold">{analysisOnly ? '未下发数据研判' : '下发任务处理'}</h1>
           </div>
           <Button className="police-dispatch-workbench__refresh" ghost icon={<ReloadOutlined />} onClick={() => Promise.all([loadHome(), loadTasks(page)])}>刷新</Button>
         </div>
@@ -839,7 +837,7 @@ export default function PoliceDispatchWorkbench({
             onChange={changeBatch}
             options={batches.map(item => ({
               value: item.id,
-              label: `#${item.id} · ${item.file_name} · ${item.status === 'completed' ? '已完成' : '处理中'}`,
+              label: `#${item.id}，${item.file_name}，${item.status === 'completed' ? '已完成' : '处理中'}`,
             }))}
           />
           {!analysisOnly && activeBatch && (
@@ -1047,7 +1045,7 @@ export default function PoliceDispatchWorkbench({
           <div className="police-dispatch-publish-run__header">
             <div>
               <div className="text-sm font-semibold text-[var(--app-text-strong)]">
-                {publishRunActive ? '后台发布进行中' : '最近一次发布'} · #{publishRun.id}
+                {publishRunActive ? '后台发布进行中' : '最近一次发布'}，#{publishRun.id}
               </div>
               <div className="mt-1 text-xs text-[var(--app-text-secondary)]">
                 {publishRunActive
@@ -1163,7 +1161,7 @@ export default function PoliceDispatchWorkbench({
 
       <Drawer
         open={Boolean(selected)}
-        title={selected ? `${selectedDisplayName} · 第 ${selected.source_row} 行` : '任务审核'}
+        title={selected ? `${selectedDisplayName}，第 ${selected.source_row} 行` : '任务审核'}
         placement={mobile ? 'bottom' : 'right'}
         height={mobile ? 'min(88dvh, 820px)' : undefined}
         width={mobile ? undefined : 'min(720px, 88vw)'}
@@ -1296,7 +1294,7 @@ export default function PoliceDispatchWorkbench({
               <Alert
                 type={selected.suggested_action === 'manual' ? 'warning' : 'info'}
                 showIcon
-                message={`平台建议：${actionLabels[selected.suggested_action]}${selected.suggested_community_name ? ` · ${selected.suggested_community_name}` : ''}`}
+                message={`平台建议：${actionLabels[selected.suggested_action]}${selected.suggested_community_name ? `，${selected.suggested_community_name}` : ''}`}
                 description={selected.suggestion_reason}
               />
 

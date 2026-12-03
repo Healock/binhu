@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Alert, Button, Input, Modal, Select, Tag } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { CheckCircleOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons'
@@ -49,8 +49,10 @@ export default function Communities() {
   const [areaLeaderDraft, setAreaLeaderDraft] = useState<number[]>([])
   const [savingArea, setSavingArea] = useState(false)
   const [keyword, setKeyword] = useState('')
+  const listRequest = useRef(0)
 
   const fetch = useCallback(async () => {
+    const request = ++listRequest.current
     setLoading(true)
     setLoadError('')
     try {
@@ -60,14 +62,15 @@ export default function Communities() {
         getCommunityAreas(),
         getAreaLeaderOptions(),
       ])
+      if (request !== listRequest.current) return
       setCommunities(communityRows)
       setPoliceOptions(officerRows)
       setAreas(areaRows)
       setAreaLeaderOptions(leaderRows)
     } catch {
-      setLoadError('社区列表加载失败，请稍后重试')
+      if (request === listRequest.current) setLoadError('社区列表加载失败，请稍后重试')
     } finally {
-      setLoading(false)
+      if (request === listRequest.current) setLoading(false)
     }
   }, [])
 
@@ -237,7 +240,7 @@ export default function Communities() {
       key: 'name',
       width: 240,
       sorter: (left, right) => left.name.localeCompare(right.name, 'zh-CN'),
-      render: value => <span className="font-medium text-slate-800">{value}</span>,
+      render: (value: string) => <span className="community-name-cell font-medium text-[var(--app-text)]">{value}</span>,
     },
     {
       title: '人员数量',
@@ -334,7 +337,6 @@ export default function Communities() {
     <div className="app-page">
       <PageHeader
         title="社区管理"
-        description="维护片区、社区名单、别名、社区民警和各社区的居住证完整登录账号"
       />
 
       <section className="app-card app-card--padded">
@@ -386,7 +388,7 @@ export default function Communities() {
 
       <ListToolbar
         filters={<Input allowClear prefix={<SearchOutlined />} value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索社区、片区、别名或社区民警" className="w-full md:w-80" />}
-        meta={<Tag color="blue">当前 {visibleCommunities.length} 个社区</Tag>}
+        meta={<Tag color={loadError ? 'error' : 'blue'}>{loadError ? '列表未加载' : loading ? '加载中' : `当前 ${visibleCommunities.length} 个社区`}</Tag>}
         actions={<Button icon={<ReloadOutlined />} onClick={() => void fetch()}>刷新</Button>}
       />
 
@@ -396,7 +398,8 @@ export default function Communities() {
         </div>
       ) : loadError ? (
         <div className="app-table-wrap">
-          <EmptyState label={loadError} />
+          <Alert type="error" showIcon message={loadError}
+            action={<Button onClick={() => void fetch()}>重试</Button>} />
         </div>
       ) : visibleCommunities.length === 0 ? (
         <div className="app-table-wrap">
@@ -407,9 +410,9 @@ export default function Communities() {
           <div className="app-table-wrap md:hidden">
             <div className="grid grid-cols-1 gap-3 p-4">
               {visibleCommunities.map((c) => (
-                <div key={c.id} className="border border-gray-200 rounded-lg p-4 flex items-center justify-between">
-                  <div>
-                    <div className="font-medium text-gray-800">{c.name}</div>
+                <div key={c.id} className="border border-gray-200 rounded-lg p-4 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="community-name-cell font-medium text-[var(--app-text)]">{c.name}</div>
                     <Tag color={c.is_active ? 'success' : 'default'}>{c.is_active ? '启用' : '停用'}</Tag>
                     <div className="text-sm text-gray-500">人员 {c.grid_count} 人</div>
                     <div className="mt-1 text-sm text-slate-600">片区：{c.area_name || '待分配'}</div>
@@ -431,7 +434,7 @@ export default function Communities() {
                         : <span className="text-xs text-slate-400">暂无别名</span>}
                     </div>
                   </div>
-                  {canManage && <div className="flex flex-col items-end">
+                  {canManage && <div className="flex shrink-0 flex-col items-end">
                     <Button type="link" size="small" onClick={() => openCommunityEditor(c)}>编辑资料</Button>
                     <Button type="link" danger size="small" onClick={() => handleDelete(c.id, c.name)}>删除</Button>
                   </div>}

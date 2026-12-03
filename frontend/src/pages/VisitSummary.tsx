@@ -19,7 +19,7 @@ import dayjs from 'dayjs'
 import { useSearchParams } from 'react-router-dom'
 import AppTable from '../components/AppTable'
 import DataOverview from '../components/DataOverview'
-import { EmptyState, LoadingState, PageHeader, Panel } from '../components/ui'
+import { EmptyState, HelpHint, LoadingState, PageHeader, Panel } from '../components/ui'
 import {
   formatUTCTime,
   formatDateInTimezone,
@@ -166,7 +166,7 @@ function SummaryCard({
     <div className={`app-card app-card--padded space-y-1.5${total ? ' app-report-total-card' : ''}`}>
       <div className="mb-1 flex items-center justify-between border-b pb-2">
         <span className="font-semibold text-gray-800">
-          {titleColumns.map(column => row[column]).filter(Boolean).join(' · ')}
+          {titleColumns.map(column => row[column]).filter(Boolean).join('，')}
         </span>
       </div>
       <div className="grid grid-cols-3 gap-2 text-sm">
@@ -310,7 +310,7 @@ export default function VisitSummary() {
       option => option.value === shownSummaryCategory,
     )?.label
     || '出租房'
-  const shownResultLabel = `${shownCategoryLabel} · ${shownRangeLabel}`
+  const shownResultLabel = `${shownCategoryLabel}，${shownRangeLabel}`
 
   useEffect(() => {
     setVisibleInspectorRows(inspectorRows)
@@ -370,7 +370,6 @@ export default function VisitSummary() {
     <div className="app-page min-w-0">
       <PageHeader
         title="走访汇总"
-        description="按日期查看走访、信息变动和星级评定结果"
       />
 
 
@@ -518,13 +517,11 @@ export default function VisitSummary() {
             当前结果：{shownResultLabel}
           </span>
         </div>
-        <p className="mt-2 text-xs text-slate-500">
-          出租房按系统设置中的岗位统计；自购房固定统计“自购房”岗位。社区人均值按区间内实际在岗人日计算，请假和周末休息不进入分母。
-        </p>
         {summaryReport && (
           <div className="mt-3 border-t border-slate-100 pt-3">
             <div className="mb-2 text-sm font-medium text-slate-700">
               当前查询概览
+              <HelpHint label="走访统计口径">{shownSummaryCategory === 'self_owned' ? '自购房固定统计自购房岗位。' : '出租房按系统设置中的岗位统计。'}社区人均按实际在岗人日计算，请假和周末休息不计入。</HelpHint>
             </div>
             <DataOverview
               loading={summaryLoading}

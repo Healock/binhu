@@ -1,13 +1,15 @@
 import io
 import json
+import sys
 from pathlib import Path
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from deploy.environments import staging_application_gateway as application
 from deploy.environments import staging_data_gateway as data
+from deploy.environments import staging_task_read_model as read_model
 from deploy.environments.staging_data import switch_control
 from deploy.environments.staging_data.codec import SnapshotError
 
@@ -223,7 +225,7 @@ class StagingApplicationGatewayTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/promote-staging-application.yml').read_text(encoding='utf-8')
         self.assertIn('def reconcile(run_id: str, artifact_id: str)', source)
         self.assertIn('measure|reconcile|apply', wrapper)
-        self.assertIn('options: [prepare, reconcile, measure, apply, accept, migrate]', workflow)
+        self.assertIn('options: [prepare, reconcile, measure, apply, accept, migrate, task-read-model]', workflow)
 
     def test_reconcile_preflight_failure_writes_redacted_diagnostic(self):
         source = (ENVIRONMENTS / 'staging_application_gateway.py').read_text(encoding='utf-8')
@@ -231,6 +233,208 @@ class StagingApplicationGatewayTests(unittest.TestCase):
         self.assertIn("'error_type': type(exc).__name__", source)
         self.assertIn("'evidence_preserved': True", source)
         self.assertIn('only\npermits Staging', source)
+
+
+class StagingTaskReadModelTests(unittest.TestCase):
+    def setUp(self):
+        lock = Mock(LOCK_EX=1, LOCK_NB=2)
+        override = patch.dict(sys.modules, {"fcntl": lock})
+        override.start()
+        self.addCleanup(override.stop)
+
+    def test_backfill_capacity_plan_changes_only_staging_redis_memory(self):
+        compose = {
+            "services": {"redis": {"labels": {"binhu.environment": "staging"},
+                                   "networks": ["internal"], "volumes": ["redis:/data"],
+                                   "mem_limit": "192m", "command": ["redis-server", "--maxmemory", "96mb",
+                                   "--maxmemory-policy", "noeviction", "--appendonly", "yes"]},
+                         "backend": {"image": "application"}},
+            "volumes": {"redis": {"name": "binhu-staging_redis"}},
+        }
+        candidate = read_model._redis_capacity_compose(compose)
+        self.assertEqual(candidate["services"]["redis"]["mem_limit"], "6144m")
+        self.assertEqual(candidate["services"]["redis"]["command"][2], "3072mb")
+        self.assertEqual(candidate["services"]["backend"], compose["services"]["backend"])
+        self.assertEqual(candidate["volumes"], compose["volumes"])
+        self.assertEqual(compose["services"]["redis"]["command"][2], "96mb")
+        self.assertIsNone(read_model._redis_capacity_compose(candidate))
+        compose["services"]["redis"].update(mem_limit="1024m")
+        compose["services"]["redis"]["command"][2] = "512mb"
+        self.assertEqual(read_model._redis_capacity_compose(compose), candidate)
+        compose["volumes"]["redis"]["name"] = "foreign"
+        with self.assertRaisesRegex(ValueError, "staging_task_redis_capacity_contract_invalid"):
+            read_model._redis_capacity_compose(compose)
+
+    def test_backfill_recovers_only_the_current_bridge_with_an_existing_cursor(self):
+        run = "STG-20261126-04"
+        project = "binhu-staging-event-pipeline-stg-20261126-04"
+        name = project + "-business-bridge-1"
+        cid = "a" * 64
+        image = "sha256:" + "b" * 64
+        identity = [
+            cid, "/" + name, image,
+            {"binhu.environment": "staging", "binhu.run_id": run,
+             "com.docker.compose.project": project, "com.docker.compose.service": "business-bridge"},
+            ["python", "-m", "event_pipeline.runtime", "business-bridge"],
+            "exited", False, {project + "_internal": {}, "binhu-staging-pipeline-backend": {}},
+        ]
+        running = [*identity[:5], "running", *identity[6:]]
+        with (patch.object(read_model.staging_backend_network, "verify"),
+              patch.object(read_model.time, "sleep"),
+              patch.object(read_model, "_run") as docker):
+            docker.side_effect = [json.dumps(identity), "1", cid, json.dumps(running)]
+            self.assertTrue(read_model._restore_business_bridge("backend", run, image))
+            commands = [args.args[0] for args in docker.call_args_list]
+            self.assertEqual(commands[0][-1], name)
+            self.assertEqual(commands[1][-1], run + "-business-bridge")
+            self.assertEqual(commands[2], ["docker", "start", cid])
+            self.assertEqual(commands[3][-1], cid)
+
+            docker.reset_mock(side_effect=True)
+            docker.side_effect = [json.dumps(identity), "0"]
+            with self.assertRaisesRegex(ValueError, "staging_task_business_bridge_cursor_missing"):
+                read_model._restore_business_bridge("backend", run, image)
+            self.assertEqual(docker.call_count, 2)
+
+            docker.reset_mock(side_effect=True)
+            docker.side_effect = [json.dumps(running), "1"]
+            self.assertFalse(read_model._restore_business_bridge("backend", run, image))
+            self.assertEqual(docker.call_count, 2)
+
+            docker.reset_mock(side_effect=True)
+            docker.side_effect = [json.dumps(identity)]
+            with self.assertRaisesRegex(ValueError, "staging_task_business_bridge_identity_mismatch"):
+                read_model._restore_business_bridge("backend", run, "sha256:" + "c" * 64)
+            docker.assert_called_once()
+
+    def test_backfill_retries_mysql_locks_and_preserves_only_fixed_evidence(self):
+        run = "STG-20261126-04"
+        payload = {"environment": "staging", "run_id": run, "total": 500,
+                   "emitted": 250, "already_emitted": 250}
+        lock_error = Mock(returncode=1, stderr="pymysql.err.OperationalError: (1205, 'private message')\n")
+        success = Mock(returncode=0, stdout=json.dumps(payload))
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(read_model.subprocess, "run", side_effect=[lock_error, success]) as execute,
+              patch.object(read_model.time, "sleep") as sleep):
+            evidence = Path(directory)
+            self.assertEqual(read_model._backfill("backend", run, evidence), payload)
+            self.assertEqual(execute.call_count, 2)
+            first, second = (call.args[0] for call in execute.call_args_list)
+            self.assertEqual(first[:8], second[:8])
+            self.assertEqual(first[9:], second[9:])
+            self.assertLessEqual(int(second[8]), int(first[8]))
+            sleep.assert_called_once_with(2)
+            self.assertEqual(json.loads((evidence / "backfill-attempt-02.json").read_text()),
+                             {"lock_errors": [1205], "result": "completed"})
+
+            evidence /= "unexpected"
+            evidence.mkdir()
+            execute.reset_mock(side_effect=True)
+            sleep.reset_mock()
+            execute.return_value = Mock(returncode=1, stderr="ValueError: private data (1205, 'message')")
+            with self.assertRaisesRegex(ValueError, "staging_task_backfill_command_failed"):
+                read_model._backfill("backend", run, evidence)
+            execute.assert_called_once()
+            sleep.assert_not_called()
+            self.assertEqual(json.loads((evidence / "backfill-attempt-01.json").read_text()),
+                             {"lock_errors": [], "result": "failed"})
+
+            evidence = evidence.parent / "exhausted"
+            evidence.mkdir()
+            execute.reset_mock()
+            execute.return_value = Mock(returncode=1, stderr="pymysql.err.OperationalError: (1213, 'deadlock')\n")
+            with self.assertRaisesRegex(ValueError, "staging_task_backfill_lock_retry_exhausted"):
+                read_model._backfill("backend", run, evidence)
+            self.assertEqual(execute.call_count, 4)
+            self.assertEqual(json.loads((evidence / "backfill-attempt-04.json").read_text()),
+                             {"lock_errors": [1213, 1213, 1213, 1213], "result": "lock_retry_exhausted"})
+
+    def test_backfill_process_is_bounded_inside_the_backend_container(self):
+        run = "STG-20261127-03"
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(read_model, "BACKFILL_TIMEOUT_SECONDS", 42),
+              patch.object(read_model.time, "monotonic", return_value=100),
+              patch.object(read_model.subprocess, "run", return_value=Mock(returncode=124)) as execute):
+            evidence = Path(directory)
+            with self.assertRaisesRegex(ValueError, "staging_task_backfill_timeout"):
+                read_model._backfill("backend", run, evidence)
+            command = execute.call_args.args[0]
+            self.assertEqual(command[4:10], ["backend", "timeout", "--kill-after", "15", "42", "python"])
+            self.assertEqual(execute.call_args.kwargs["timeout"], 72)
+            self.assertEqual(json.loads((evidence / "backfill-attempt-01.json").read_text()),
+                             {"lock_errors": [], "result": "timeout"})
+
+    def test_backfill_restores_original_relays_on_interrupted_write(self):
+        run_a, run_b = "STG-20261126-01", "STG-20261126-04"
+        relay_a, relay_b = "a" * 64, "b" * 64
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(read_model.time, "sleep"),
+              patch.object(read_model, "_run", return_value="running") as docker):
+            evidence = Path(directory)
+            with self.assertRaisesRegex(ValueError, "synthetic_backfill_failed"):
+                with read_model._quiesce_backfill_relays({run_a: relay_a, run_b: relay_b}, evidence):
+                    raise ValueError("synthetic_backfill_failed")
+            self.assertEqual([call.args[0] for call in docker.call_args_list], [
+                ["docker", "stop", "--time", "15", relay_a],
+                ["docker", "stop", "--time", "15", relay_b],
+                ["docker", "start", relay_b], ["docker", "start", relay_a],
+                ["docker", "inspect", "--type", "container", "--format", "{{.State.Status}}", relay_a],
+                ["docker", "inspect", "--type", "container", "--format", "{{.State.Status}}", relay_b],
+            ])
+            self.assertEqual(json.loads((evidence / "backfill-relays-after.json").read_text()),
+                             {"restarted": [run_a, run_b], "failed": []})
+
+    def test_backfill_scopes_relays_to_the_same_snapshot_database(self):
+        database = "Staging_sexample_OnlineData"
+        worker_image = "sha256:" + "d" * 64
+        current, old, other = "STG-20261126-04", "STG-20261126-03", "STG-20261125-01"
+        ids = ("a" * 64, "b" * 64, "c" * 64)
+        records = []
+        for cid, run, db in zip(ids, (current, old, other), (database, database, "Staging_other_OnlineData")):
+            project = "binhu-staging-event-pipeline-" + run.lower()
+            records.append(json.dumps([
+                cid, f"/{project}-backend-outbox-relay-1", worker_image,
+                {"binhu.environment": "staging", "binhu.run_id": run,
+                 "com.docker.compose.project": project, "com.docker.compose.service": "backend-outbox-relay"},
+                ["python", "-m", "event_pipeline.runtime", "backend-outbox-relay"],
+                ["APP_ENVIRONMENT=staging", f"STAGING_RUN_ID={run}",
+                 f"BACKEND_MYSQL_DATABASE={db}", "BACKEND_MYSQL_HOST=environment-mysql",
+                 "BACKEND_MYSQL_USER=environment_app", "BACKEND_MYSQL_PASSWORD=" + "x" * 48,
+                 "BACKEND_REDIS_URL=redis://:render-only@environment-redis:6379/0"],
+                "running", {"binhu-staging-pipeline-backend": {}},
+            ]))
+        with patch.object(read_model, "_run", side_effect=["\n".join(ids), *records]):
+            self.assertEqual(read_model._active_backfill_relays(current, worker_image, database),
+                             {current: ids[0], old: ids[1]})
+
+    def test_switch_refuses_configuration_from_a_different_candidate(self):
+        candidate = {"artifact_id": "a" * 64, "commit": "b" * 40, "image_id": "sha256:" + "c" * 64}
+        with tempfile.TemporaryDirectory() as directory:
+            with (patch.object(read_model, "root_for", return_value=Path(directory)),
+                  patch.object(read_model, "read_configuration", return_value=(
+                      {"environment": "staging", "artifact_id": "unrelated"},
+                      {"name": "binhu-staging"}, "APP_ENVIRONMENT=staging\n",
+                  )), patch.object(read_model, "_run") as docker):
+                with self.assertRaisesRegex(ValueError, "staging_task_application_candidate_mismatch"):
+                    read_model.run(candidate, "STG-20261126-01", "activate")
+                docker.assert_not_called()
+
+    def test_activate_keeps_current_backend_when_reconciliation_is_incomplete(self):
+        apply_run = "STG-20261126-01"
+        candidate = {"artifact_id": "a" * 64, "commit": "b" * 40, "image_id": "sha256:" + "c" * 64}
+        manifest = {"environment": "staging", "artifact_id": candidate["artifact_id"],
+                    "commit": candidate["commit"], "images": {"backend": candidate["image_id"]}}
+        env = f"APP_ENVIRONMENT=staging\nTASK_READ_MODEL_RUN_ID={apply_run}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            with (patch.object(read_model, "root_for", return_value=Path(directory)),
+                  patch.object(read_model, "read_configuration", return_value=(manifest, {"name": "binhu-staging"}, env)),
+                  patch.object(read_model, "_backend_id", return_value="d" * 64),
+                  patch.object(read_model, "_verify_pipeline"),
+                  patch.object(read_model, "_read_model_command", return_value={"ready": False}),
+                  patch.object(read_model, "_configure") as switch):
+                with self.assertRaisesRegex(ValueError, "staging_task_read_model_not_ready"):
+                    read_model.run(candidate, apply_run, "activate")
+                switch.assert_not_called()
 
 
 class StagingDataGatewayTests(unittest.TestCase):

@@ -41,7 +41,7 @@ export default function ServerMacSettings() {
   return (
     <Panel
       title="服务器 MAC 地址"
-      description="管理员和超级管理员可调整生产服务器执行居住证只读查询时使用的 MAC。兼容读取端口固定为服务器 23333。"
+      help="此设置用于服务器发起的居住证查询，不影响离线模式的本机 MAC。"
     >
       <div className="grid gap-4">
         <Alert

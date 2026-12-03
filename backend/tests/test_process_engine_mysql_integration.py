@@ -494,16 +494,30 @@ async def test_mysql_drinking_report_json_loads_idempotently_and_completes_after
                 assert snapshot["direct_leader"] == manager_user_id
                 await cur.execute("SELECT id FROM process_tasks WHERE instance_id=%s", (instance_id,))
                 task_id = (await cur.fetchone())[0]
+                from fastapi import HTTPException
+                from routers.processes import get_process_instance
+
+                approval = await get_process_instance(
+                    instance_id, conn=conn, user={"id": manager_user_id, "role": "member"}
+                )
+                assert approval["tasks"][0]["assignees"] == [manager_user_id]
+                assert approval["form_data"]["direct_leader"] == manager_user_id
+                assert approval["form_schema"]["fields"]
+                with pytest.raises(HTTPException) as denied:
+                    await get_process_instance(
+                        instance_id, conn=conn, user={"id": peer_user_id, "role": "member"}
+                    )
+                assert denied.value.status_code == 403
                 rejected = await engine.decide(task_id=task_id, actor_user_id=manager_user_id, decision="reject", note="请补充说明")
                 assert rejected["status"] == "returned"
                 resubmitted = await engine.resubmit(
                     instance_id=instance_id,
                     requester_user_id=fixture_user_id,
-                    form_data={**snapshot, "notes": "已补充"},
+                    form_data={**snapshot, "notes": "已补充", "direct_leader": peer_user_id},
                 )
                 assert resubmitted["instance_id"] == instance_id
                 completed = await engine.decide(
-                    task_id=resubmitted["task_id"], actor_user_id=manager_user_id,
+                    task_id=resubmitted["task_id"], actor_user_id=peer_user_id,
                     decision="approve", note="同意报备",
                 )
                 assert completed["status"] == "completed"
@@ -511,6 +525,7 @@ async def test_mysql_drinking_report_json_loads_idempotently_and_completes_after
                 instance_no, final_data = await cur.fetchone()
                 assert instance_no == instance["instance_no"]
                 assert json.loads(final_data)["notes"] == "已补充"
+                assert json.loads(final_data)["direct_leader"] == peer_user_id
                 await cur.execute("SELECT event_type,detail_json FROM process_events WHERE instance_id=%s ORDER BY id", (instance_id,))
                 events = await cur.fetchall()
                 event_types = [row[0] for row in events]

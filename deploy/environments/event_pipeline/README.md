@@ -37,14 +37,16 @@ consumer group 与 sink；未登记、身份冲突或合同不完整时必须拒
 `binhu-production-task-read-model-v4` 转发到 Production Kafka，再由 Flink 写入现有 Backend Redis。
 Production 不启动第二个 MySQL Outbox relay，不带派生 MySQL/Redis；Kafka 使用单 broker，
 事件保留 7 天，全部容器内存硬限额合计不超过 5 GiB。Compose 会等待 JobManager REST 就绪后
-通过一次性 Flink CLI 服务提交固定 `PipelineJob`。接入发布入口时还必须检查提交服务退出状态并
-核验实际 JobGraph；当前 Production 发布入口尚未接入此模型。
+通过一次性 Flink CLI 服务以 detached 模式提交固定 `PipelineJob`，提交完成后作业继续由 Flink 运行。
+接入发布入口时必须检查提交服务退出状态，并另外核验作业处于 `RUNNING`、JobGraph 包含 Redis sink
+以及 checkpoint 成功；当前 Production 发布入口尚未接入此模型。
 单 broker 不具备节点级高可用，
 必须在 Staging 验证和资源核算通过后再按维护流程部署。
 
 生产候选提供独立运行环境文件：bridge 仅有 Kafka/Redis 传输凭据，不持有任务解密密钥；
 Schema Registry 初始化容器只持有 Production 环境与运行编号；只有 Flink TaskManager 需要
-任务事件密钥与 Backend Redis 凭据。Kafka topics 和 Schema Registry 合同使用显式 bootstrap
+任务事件密钥与 Backend Redis 凭据。bridge 和 schema 初始化容器都以只读方式挂载候选
+`code/` 中经过校验的事件管道模块，沿用 Staging 的 worker 镜像依赖和候选代码分离方式。Kafka topics 和 Schema Registry 合同使用显式 bootstrap
 profile 初始化。部署前仍需把候选绑定到已通过 Staging 的相同不可变镜像和 JAR，并使用现有
 Production 部署/维护入口；该 Compose 模型本身尚未真实服务器验证或启用读路径。
 
@@ -59,6 +61,12 @@ Flink 作业身份。通过后只对旧运行执行 `docker compose down --remov
 不带 `-v`，不删除卷、checkpoint、共享网络或历史证据。退役前后状态和 SHA-256
 写入 root-only 证据目录；如果旧运行有活动 Flink 作业，证据会明确记录事件投影在
 新运行恢复 apply 前暂停。Production 和 Staging 应用核心容器必须保持不变。
+
+Staging 页面已启用替代任务读模型后，服务器 root 可通过已安装的同一入口执行
+`/usr/local/libexec/binhu-staging-event-pipeline-gateway.py retire-superseded <旧运行号>`。
+该操作要求应用配置、Redis 就绪标记和有效 checkpoint 都指向较新的当前运行，逐一核对旧项目容器和配置摘要。
+它停止并删除目标容器，保留网络、命名卷、checkpoint、候选文件与证据，并在原证据目录记录前后状态。
+远程发布专用账号没有此操作的 sudo 权限。完成一次切换后，在确认业务读回和保留恢复材料后及时退役被替换的运行。
 
 ### GitHub Actions 隔离环境
 
@@ -182,7 +190,9 @@ revision 栅栏负责重放安全。桥断开时业务保存仍可成功，恢�
 投递台账、Schema Registry 接受合同、Flink 更新派生 revision、Redis/派生库
 读回一致，以及桥/relay 重启后的重复事件不产生第二个业务结果。
 
-Schema Registry 使用固定内部服务与 `dev.task.read-model.v4-value` subject。
+Schema Registry 使用固定内部服务。指令核查为新增的「疑似漏登记」任务标识使用
+`dev.task.read-model.v4-value-v2` subject，Staging 和 Production 使用同样的后缀。
+新旧 subject 各自保留 `FULL_TRANSITIVE`，Kafka topic、consumer group 和事件版本沿用原合同。
 已部署的实现为 Apicurio 2.x，兼容 API 固定在
 `http://schema-registry:8080/apis/ccompat/v7`，不能使用 Confluent 默认的 8081。
 长期实例必须使用 KafkaSQL 镜像，日志 topic 为 `dev.registry.storage.v1`，
@@ -403,6 +413,9 @@ savepoint 恢复；`recovery_mode=kafka_offsets` 时不传 savepoint，沿用同
 验证 run ID、JobGraph sink/source、consumer group 和 Redis sink。恢复失败保留已启动资源与脱敏
 失败阶段，不能自动创建新运行、改用空状态或清理任何卷。暂停和恢复只改变资源运行状态，不把
 事件管道验收状态改成通过；恢复后仍须遵守原有验收流程。
+
+暂停和恢复按当前候选的 `pipeline.sql` 校验完整 JobGraph。需要重新提交时，现有入口从该运行的候选包提取 JAR，核对摘要后用于恢复。
+若 Flink 已取消作业但暂停命令未确认，只能用原运行号和暂停编号继续。入口须核对原作业确实已取消、没有活动作业，以及同一暂停目录下存在唯一可用的 savepoint 元数据。
 
 ### Workflow environment contract
 All install, prepare, deploy, and acceptance workflows must run in the GitHub development Environment.

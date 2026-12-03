@@ -27,7 +27,6 @@ export default function AnalysisWorkbench() {
     <div className="app-page">
       <PageHeader
         title="研判"
-        description="集中处理已下发数据中的研判事项，以及尚未下发数据的人工判断事项。"
       />
       {views.length > 0 && <section className="analysis-workbench-switch app-card p-3 sm:p-4">
         <div className="mobile-task-priority-grid analysis-workbench-switch__grid" aria-label="研判类型">

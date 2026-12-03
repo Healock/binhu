@@ -1,10 +1,12 @@
 import inspect
 import json
 import os
+import sqlite3
 import unittest
 from collections import Counter
+from contextlib import closing
 from datetime import date, datetime, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 os.environ.setdefault("MYSQL_PASSWORD", "test-password")
 os.environ.setdefault("ENCRYPTION_KEY", "test-encryption-key")
@@ -334,62 +336,153 @@ class TxDocsStatisticsMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(counts[("测试人员甲", "2026-09-19", "unchecked", False)], 1)
         self.assertEqual(counts[("测试人员乙", "2026-09-10", "completed", False)], 1)
 
-    def test_retained_normalized_rows_drive_online_report_metrics(self):
+    async def test_report_counts_opening_and_period_observations_without_invented_dates(self):
+        kind = "疑似漏登记"
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE _txdocs_monitor_runs (
+                    id INTEGER, spreadsheet_id INTEGER, parser_type TEXT,
+                    row_snapshot_version INTEGER, observed_date TEXT,
+                    status TEXT, finished_at TIMESTAMP
+                );
+                CREATE TABLE _txdocs_monitor_run_rows (
+                    source_id INTEGER, parser_type TEXT, business_key_hash TEXT,
+                    content_hash TEXT, run_id INTEGER, row_count INTEGER
+                );
+                CREATE TABLE _txdocs_monitor_row_versions (
+                    source_id INTEGER, parser_type TEXT, business_key_hash TEXT,
+                    content_hash TEXT, values_json TEXT
+                );
+                CREATE TABLE _txdocs_monitor_run_buckets (
+                    run_id INTEGER, community TEXT, checker_name TEXT,
+                    dispatch_date TEXT, task_state TEXT, unable_to_verify INTEGER,
+                    row_count INTEGER
+                );
+                CREATE TABLE _txdocs_monitor_workload_ledger (
+                    source_id INTEGER, parser_type TEXT, business_key_hash TEXT,
+                    community TEXT, checker_name TEXT, observed_date TEXT,
+                    run_id INTEGER, to_state TEXT
+                );
+            """)
+
+            def snapshot(run_id, day, rows, *, target=1, status="success", version=1):
+                db.execute("INSERT INTO _txdocs_monitor_runs VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                    run_id, target, kind, version, day, status, f"{day} 12:00:00",
+                ))
+                for key, result in rows:
+                    db.execute("INSERT INTO _txdocs_monitor_run_rows VALUES (?, ?, ?, ?, ?, 1)", (
+                        target, kind, key, str(run_id), run_id,
+                    ))
+                    db.execute("INSERT INTO _txdocs_monitor_row_versions VALUES (?, ?, ?, ?, ?)", (
+                        target, kind, key, str(run_id), json.dumps({
+                            "下发日期": "11.2", "截止日期": "11.3", "核查结果": result,
+                            "社区": "测试旧称", "核查人": "虚构核查人",
+                        }),
+                    ))
+
+            snapshot(1, "2026-11-25", [("old-open", ""), ("old-done", "已登记")])
+            snapshot(2, "2026-11-26", [
+                ("carry-done", ""), ("carry-pending", ""), ("opening-done", "已登记"),
+                ("carry-removed", ""),
+            ])
+            snapshot(3, "2026-11-26", [("legacy-only", "")], target=3, version=0)
+            db.execute("INSERT INTO _txdocs_monitor_run_buckets VALUES (?, ?, ?, ?, ?, ?, ?)", (
+                3, "测试旧称", "虚构核查人", "2026-11-26", "unchecked", 0, 50,
+            ))
+            snapshot(4, "2026-11-27", [("foreign", "")], target=2)
+            snapshot(10, "2026-11-25", [("cleared", "")], target=4)
+            snapshot(11, "2026-11-26", [], target=4)
+            snapshot(12, "2026-11-27", [], target=4)
+            snapshot(5, "2026-11-27", [
+                ("carry-done", "已登记"), ("carry-pending", ""),
+                ("opening-done", ""), ("new-done", ""), ("new-pending", "待登记"),
+            ])
+            snapshot(6, "2026-11-28", [
+                ("new-done", "已登记"), ("opening-done", "已登记"),
+            ])
+            snapshot(7, "2026-11-29", [("carry-pending", ""), ("new-pending", "待登记")])
+            snapshot(8, "2026-11-29", [("failed-scan", "")], status="failed")
+            snapshot(9, "2026-11-30", [("outside-period", ""), ("carry-removed", "已登记")])
+            for key, day, run_id, state in [
+                ("old-done", "2026-11-25", 1, "completed"),
+                ("carry-done", "2026-11-27", 5, "completed"),
+                ("new-done", "2026-11-28", 6, "completed"),
+                ("opening-done", "2026-11-28", 6, "completed"),
+                ("carry-removed", "2026-11-30", 9, "completed"),
+            ]:
+                db.execute("INSERT INTO _txdocs_monitor_workload_ledger VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+                    1, kind, key, "测试旧称", "虚构核查人", day, run_id, state,
+                ))
+
+            class Cursor:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *exc):
+                    self.cursor.close()
+
+                async def execute(self, sql, params=()):
+                    self.cursor = db.execute(sql.replace("%s", "?"), params)
+
+                async def fetchall(self):
+                    return self.cursor.fetchall()
+
+                async def fetchone(self):
+                    row = self.cursor.fetchone()
+                    return (datetime.fromisoformat(row[0]),) if row and row[0] else row
+
+            conn = Mock()
+            conn.cursor.side_effect = Cursor
+            pool = Mock(acquire=AsyncMock(return_value=conn))
+            with (
+                patch.object(monitor, "monitoring_environment_allowed", return_value=True),
+                patch.object(monitor, "get_community_alias_lookup", new=AsyncMock(
+                    return_value={"测试旧称": "测试社区"},
+                )),
+                patch("database.db_manager.get_pool", return_value=pool),
+            ):
+                result = await monitor.get_txdocs_business_overlay(
+                    "2026-11-27", "2026-11-29", [kind], ["测试社区"],
+                    inspector="虚构核查人", configured_source_ids=[1, 3, 4],
+                )
+                one_day = await monitor.get_txdocs_business_overlay(
+                    "2026-11-26", "2026-11-26", [kind], ["测试社区"],
+                    configured_source_ids=[3],
+                )
+                past_legacy_only = await monitor.get_txdocs_business_overlay(
+                    "2026-11-29", "2026-11-29", [kind], ["测试社区"],
+                    configured_source_ids=[3],
+                )
+
+        self.assertTrue(result["available"])
+        self.assertEqual(result["total_tasks"], 5)
+        self.assertEqual(result["carryover_tasks"], 3)
+        self.assertEqual(result["new_tasks"], 2)
+        self.assertEqual(result["completed_tasks"], 2)
+        self.assertEqual(result["pending_tasks"], 3)
+        self.assertEqual(result["communities"]["测试社区"]["assignees"]["虚构核查人"]["total"], 5)
+        self.assertEqual(result["last_success_at"], "2026-11-29T12:00:00Z")
+        self.assertEqual(one_day["total_tasks"], 50)
+        self.assertFalse(past_legacy_only["available"])
+        self.assertEqual(pool.release.call_count, 3)
+
+    def test_first_snapshot_completed_state_requires_a_completion_transition(self):
         values = {
             "截止时间": "2026-10-15",
             "核查人": "虚构核查人",
-            "姓名": "虚构人员",
-            "身份证号": "SYNTHETIC-ID-003",
-            "联系方式": "SYNTHETIC-CONTACT-003",
-            "地址": "虚构地址",
-            "下发社区": "社区甲",
-            "核查结果": "在吴",
-            "备注": "虚构备注",
-        }
-
-        communities, inspectors = monitor.aggregate_retained_monitor_rows(
-            "疑似未注销模型三",
-            [(json.dumps(values, ensure_ascii=False), 2)],
-            "2026-10-01",
-            "2026-10-31",
-            {"社区甲": "社区甲"},
-            None,
-        )
-
-        self.assertEqual(communities["社区甲"]["total"], 2)
-        self.assertEqual(communities["社区甲"]["completed"], 2)
-        self.assertEqual(communities["社区甲"]["new"], 2)
-        self.assertEqual(inspectors["社区甲"]["虚构核查人"]["total"], 2)
-
-    def test_retained_completed_state_requires_a_completion_transition(self):
-        values = {
-            "截止时间": "2026-10-15",
-            "核查人": "虚构核查人",
             "下发社区": "社区甲",
             "核查结果": "在吴",
         }
-
-        communities, _ = monitor.aggregate_retained_monitor_rows(
+        task_key = (7, "疑似未注销模型三", "a" * 64)
+        communities, _ = monitor.aggregate_monitor_window_rows(
             "疑似未注销模型三",
-            [(json.dumps(values, ensure_ascii=False), 1, (7, "疑似未注销模型三", "a" * 64))],
-            "2026-10-01",
-            "2026-10-31",
-            {"社区甲": "社区甲"},
-            None,
-            completed_task_keys=set(),
+            [(task_key, json.dumps(values, ensure_ascii=False), 1, False)],
+            {}, None, None, completed_task_keys=set(),
         )
 
+        self.assertEqual(communities["社区甲"]["new"], 1)
         self.assertEqual(communities["社区甲"]["completed"], 0)
         self.assertEqual(communities["社区甲"]["pending"], 1)
-
-    def test_overlay_uses_latest_successful_row_per_task_not_current_sheet(self):
-        source = inspect.getsource(monitor.get_txdocs_business_overlay)
-        self.assertIn("latest_task_runs", source)
-        self.assertIn("_txdocs_monitor_run_rows", source)
-        self.assertIn("_txdocs_monitor_row_versions", source)
-        self.assertIn("MAX(run.id) AS run_id", source)
-        self.assertIn("GROUP BY run_row.source_id, run_row.parser_type,", source)
-        self.assertNotIn("FROM _txdocs_monitor_current", source)
 
     def test_multi_day_overlay_rejects_legacy_bucket_only_history(self):
         source = inspect.getsource(monitor.get_txdocs_business_overlay)
