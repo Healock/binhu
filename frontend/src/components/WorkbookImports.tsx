@@ -34,9 +34,15 @@ function WorkbookImport<Result>({ title, description, importFile, renderResult }
     } catch (reason: any) {
       const detail = reason?.response?.data?.detail
       const timedOut = ['ECONNABORTED', 'ETIMEDOUT'].includes(reason?.code)
-      setError(typeof detail === 'string' ? detail : timedOut
-        ? '导入处理超时，请先到对应汇总确认日期数据，再决定是否重试。'
-        : '导入未完成，请检查文件后重试。')
+      if (typeof detail === 'string') {
+        setError(detail)
+      } else if (reason?.response?.status === 413) {
+        setError('上传请求超过服务器大小限制。如果文件不超过 20 MB，请联系管理员检查上传配置。')
+      } else {
+        setError(timedOut
+          ? '导入处理超时，请先到对应汇总确认日期数据，再决定是否重试。'
+          : '导入未完成，请检查文件后重试。')
+      }
     } finally {
       setBusy(false)
     }
