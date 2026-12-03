@@ -332,7 +332,6 @@ export default function WorkflowTickets() {
     <div className="workflow-tickets-page app-page">
       <PageHeader
         title="工单中心"
-        description="请假等通用流程统一在这里发起和查看。版本冲突会要求刷新，不会静默覆盖他人的操作。"
       />
       {error && <Alert type="error" showIcon message={error} />}
       <Panel className="workflow-tickets-panel">
@@ -486,8 +485,8 @@ export default function WorkflowTickets() {
                     <div>
                       <div className="font-medium">{step.step_order}. {step.name}</div>
                       <div className="text-sm text-[var(--app-text-secondary)]">
-                        {STATUS_LABELS[step.status] || step.status} · {step.queue || '未配置队列'}
-                        {step.decision_note ? ` · ${step.decision_note}` : ''}
+                        {STATUS_LABELS[step.status] || step.status}，{step.queue || '未配置队列'}
+                        {step.decision_note ? `，${step.decision_note}` : ''}
                       </div>
                     </div>
                   ),
@@ -529,7 +528,7 @@ export default function WorkflowTickets() {
                         ] : []),
                       ]}
                     >
-                      <List.Item.Meta title={item.original_name} description={`${formatBytes(item.size_bytes)} · ${item.mime_type}`} />
+                      <List.Item.Meta title={item.original_name} description={`${formatBytes(item.size_bytes)}，${item.mime_type}`} />
                     </List.Item>
                   )}
                 />

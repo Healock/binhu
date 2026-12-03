@@ -82,7 +82,7 @@ export default function PersonalizationSettings() {
   return (
     <Panel
       title="个性化"
-      description="这些设置跟随当前账号，在其他电脑登录后也会保持一致。"
+      help="设置跟随账号，在其他电脑登录后仍然有效。"
     >
       <div className="flex flex-col gap-7">
         <div className="flex flex-col items-start gap-2">

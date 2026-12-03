@@ -1,3 +1,4 @@
+import { HelpHint } from '../components/ui'
 import {
   Background,
   Controls,
@@ -135,7 +136,7 @@ function analysisDependencyItem(task: MobileTaskItem): TaskFlowItem {
   const dependencyOf = taskFlowNodeId(task)
   return {
     id: `analysis:${dependencyOf}`, lane: 'ready', category: '基础管控研判',
-    title: `研判 · ${task.summary.title || '未填写姓名'}`,
+    title: `研判，${task.summary.title || '未填写姓名'}`,
     statusLabel: '只读协作', statusColor: 'purple',
     community: task.community, deadline: task.summary.deadline,
     description: '正在等待基础管控填写研判结果', owner: '基础管控',
@@ -165,19 +166,19 @@ function dispatchBatchItems(batch: PoliceDispatchBatch): TaskFlowItem[] {
   const regularReview = Math.max(0, batch.counts.pending_review - batch.counts.abnormal)
   if (regularReview) result.push({
     id: `dispatch:${batch.id}:review`, lane: 'ready', category: '下发数据审核',
-    title: `批次 #${batch.id} · ${batch.file_name}`, statusLabel: `待审核 ${regularReview}`, statusColor: 'orange',
+    title: `批次 #${batch.id}，${batch.file_name}`, statusLabel: `待审核 ${regularReview}`, statusColor: 'orange',
     community: batch.sheet_name, deadline: '', description: '核对社区、登记情况、地址和下发去向',
     owner: batch.imported_by || '基础管控', openPath: `/police-tasks?batch=${batch.id}&status=pending_review&category=all`, weight: regularReview,
   })
   if (batch.counts.abnormal) result.push({
     id: `dispatch:${batch.id}:analysis`, lane: 'ready', category: '下发数据研判',
-    title: `批次 #${batch.id} · ${batch.file_name}`, statusLabel: `待研判 ${batch.counts.abnormal}`, statusColor: 'purple',
+    title: `批次 #${batch.id}，${batch.file_name}`, statusLabel: `待研判 ${batch.counts.abnormal}`, statusColor: 'purple',
     community: batch.sheet_name, deadline: '', description: '处理导入后无法直接确定去向的数据',
     owner: batch.imported_by || '基础管控', openPath: `/police-tasks?batch=${batch.id}&status=pending_review&category=manual`, weight: batch.counts.abnormal,
   })
   if (batch.counts.pending_publish) result.push({
     id: `dispatch:${batch.id}:publish`, lane: 'ready', category: '下发数据发布',
-    title: `批次 #${batch.id} · ${batch.file_name}`, statusLabel: `待发布 ${batch.counts.pending_publish}`, statusColor: 'blue',
+    title: `批次 #${batch.id}，${batch.file_name}`, statusLabel: `待发布 ${batch.counts.pending_publish}`, statusColor: 'blue',
     community: batch.sheet_name, deadline: '', description: '审核完成，等待选择任务并发布到本地任务池',
     owner: batch.imported_by || '基础管控', openPath: `/police-tasks?batch=${batch.id}&status=pending_publish&category=all`, weight: batch.counts.pending_publish,
   })
@@ -186,9 +187,9 @@ function dispatchBatchItems(batch: PoliceDispatchBatch): TaskFlowItem[] {
     const status = batch.counts.conflict ? 'conflict' : batch.counts.needs_reconciliation ? 'needs_reconciliation' : 'retryable'
     result.push({
       id: `dispatch:${batch.id}:exception`, lane: 'exception', category: '下发数据异常',
-      title: `批次 #${batch.id} · ${batch.file_name}`, statusLabel: `需处理 ${exceptionCount}`, statusColor: 'red',
+      title: `批次 #${batch.id}，${batch.file_name}`, statusLabel: `需处理 ${exceptionCount}`, statusColor: 'red',
       community: batch.sheet_name, deadline: '',
-      description: `冲突 ${batch.counts.conflict} · 待对账 ${batch.counts.needs_reconciliation} · 可重试 ${batch.counts.retryable}`,
+      description: `冲突 ${batch.counts.conflict}，待对账 ${batch.counts.needs_reconciliation}，可重试 ${batch.counts.retryable}`,
       owner: '基础管控', openPath: `/police-tasks?batch=${batch.id}&status=${status}&category=all`, weight: exceptionCount,
     })
   }
@@ -508,13 +509,13 @@ function TaskFlowLabContent() {
   return (
     <div className="task-flow-lab mx-auto max-w-[1680px] space-y-4 pb-4">
       <section className="app-card task-flow-lab__hero">
-        <div><div className="task-flow-lab__eyebrow"><ExperimentOutlined /> 超级管理员内测</div><h1>我的任务流</h1><p>任务卡可以自由拖动、连线和排列。系统只提供初始布局和状态提示，不限制你的流程组织方式。</p></div>
+        <div><div className="task-flow-lab__eyebrow"><ExperimentOutlined /> 超级管理员内测</div><h1>我的任务流</h1><HelpHint label="画布操作">拖动任务卡可移动位置；拖动连接点可连线。</HelpHint></div>
         <div className="task-flow-lab__hero-actions"><Button onClick={() => navigate('/task-flow-rete-lab')}>试用 Rete.js 工作流</Button></div>
       </section>
       <section className="app-card task-flow-lab__toolbar">
         <div className="task-flow-lab__filters">
           <Segmented value={view} options={[{ label: '网格员任务', value: 'person' }, { label: '基础管控', value: 'control' }]} onChange={value => setView(value as TaskFlowView)} />
-          {view === 'person' && <Select showSearch loading={loadingInspectors} value={selectedInspector || undefined} placeholder="选择核查人" optionFilterProp="label" className="task-flow-lab__inspector" options={inspectors.map(option => ({ value: option.value, label: `${option.label} · ${option.count}条当前记录` }))} onChange={setSelectedInspector} />}
+          {view === 'person' && <Select showSearch loading={loadingInspectors} value={selectedInspector || undefined} placeholder="选择核查人" optionFilterProp="label" className="task-flow-lab__inspector" options={inspectors.map(option => ({ value: option.value, label: `${option.label}，${option.count}条当前记录` }))} onChange={setSelectedInspector} />}
           <Input allowClear prefix={<SearchOutlined />} value={keyword} placeholder="搜索任务卡片" onChange={event => setKeyword(event.target.value)} />
         </div>
         <div className="task-flow-lab__summary">{laneCounts.map(lane => <span key={lane.key} className={`task-flow-lab__summary-item is-${lane.key}`}>{lane.label}<strong>{lane.count}</strong></span>)}</div>

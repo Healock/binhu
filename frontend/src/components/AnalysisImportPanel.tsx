@@ -31,13 +31,13 @@ export default function AnalysisImportPanel() {
   }
 
   return <div className="grid gap-3">
-    <Alert type="info" showIcon message="导入结构化研判结果" description="仅接受平台导出的待研判工作簿；服务端逐行校验任务 ID、版本、哈希、流程版本与当前阶段，导入不创建新任务。" />
+    <span className="text-sm text-[var(--app-text-secondary)]">请选择平台导出的待研判工作簿</span>
     <Upload accept=".xlsx" showUploadList={false} disabled={busy} beforeUpload={file => { void importFile(file); return false }}>
       <Button icon={<UploadOutlined />} loading={busy}>选择研判结果工作簿</Button>
     </Upload>
     {result && <section role="region" aria-label="研判导入结果" className="grid gap-3">
       {result.error ? <Alert type="error" showIcon message="导入未完成" description={result.error} /> : result.failed_count > 0 ? <>
-        <Alert type="warning" showIcon message={`成功 ${result.success_count} 条 · 需要处理 ${result.failed_count} 条`} description="请修正失败行后重新导入；版本冲突时重新导出最新待研判任务。" />
+        <Alert type="warning" showIcon message={`成功 ${result.success_count} 条，需要处理 ${result.failed_count} 条`} description="请修正失败行后重新导入；版本冲突时重新导出最新待研判任务。" />
         <div className="grid max-h-72 gap-2 overflow-y-auto" role="list" aria-label="研判导入问题明细">
           {result.failed.map(item => <div key={item.row} role="listitem" className="flex gap-3 rounded border border-[var(--app-border)] px-3 py-2 text-sm"><strong>第 {item.row} 行</strong><span>{analysisImportReason(item.reason)}</span></div>)}
         </div>

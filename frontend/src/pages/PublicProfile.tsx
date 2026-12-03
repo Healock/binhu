@@ -75,7 +75,6 @@ export default function PublicProfile() {
     <div className="app-page public-profile-page">
       <PageHeader
         title="个人资料"
-        description="内部公开资料与平台记录的实际工作贡献"
         actions={(
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(returnTo)}>
             {returnLabel}
@@ -120,7 +119,6 @@ export default function PublicProfile() {
           <Panel
             className="public-profile-breakdown"
             title="工作构成"
-            description="一次提交修改多个实际工作字段，也只计一次。"
           >
             {profile.contribution.categories.length === 0 ? (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该年度暂无实际工作" />
@@ -148,7 +146,7 @@ export default function PublicProfile() {
         <Panel
           className="public-profile-contribution"
           title={`${profile.year} 年工作贡献`}
-          description="只统计成功完成的核查处理、下发审核和工作日志编制。"
+          help="统计完成的核查处理、下发审核和工作日志编制。一次提交计一次。"
           extra={(
             <Select
               value={year}

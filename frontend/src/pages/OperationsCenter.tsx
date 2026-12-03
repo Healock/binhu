@@ -171,8 +171,7 @@ function EnvironmentAccountsTab() {
     } catch { message.error('密码重置失败，请检查当前超级管理员密码和隔离环境状态') }
     finally { setResetting(false) }
   }
-  return <div className="space-y-4">
-    <Alert type="info" showIcon message="只能重置，不能读取现有密码" description="密码以不可逆哈希保存。重置时需重新输入当前超级管理员密码，新密码只在本次弹窗中显示一次，关闭后无法恢复。" />
+  return <div className="grid gap-4">
     <AppTable<EnvironmentAccount> rowKey={row => `${row.environment}:${row.username}`} loading={loading} dataSource={rows} pagination={false} columns={[
       { title: '环境', dataIndex: 'environment', render: value => value === 'development' ? <Tag color="blue">Dev</Tag> : <Tag color="gold">预发布</Tag> },
       { title: '账号', dataIndex: 'username' },
@@ -183,8 +182,8 @@ function EnvironmentAccountsTab() {
       { title: '操作', render: (_, row) => <Button type="link" disabled={row.status !== 'active'} onClick={() => { setSelected(row); setIssuedPassword(null); setAdminPassword('') }}>重置初始密码</Button> },
     ]} />
     <Modal open={Boolean(selected)} onCancel={close} onOk={issuedPassword ? close : reset} okText={issuedPassword ? '关闭并清除密码' : '验证并重置'} cancelButtonProps={{ style: issuedPassword ? { display: 'none' } : undefined }} confirmLoading={resetting} title={issuedPassword ? '一次性初始密码' : '重置环境账号密码'} destroyOnClose>
-      {selected && !issuedPassword && <div className="space-y-3"><p>目标：{selected.environment === 'development' ? 'Dev' : '预发布'} · {selected.username}</p><Input.Password autoFocus value={adminPassword} onChange={event => setAdminPassword(event.target.value)} placeholder="输入当前超级管理员密码" onPressEnter={reset} /><Alert type="warning" showIcon message="新密码只显示一次" description="目标账号下次登录必须修改密码；不会显示旧密码。" /></div>}
-      {selected && issuedPassword && <div className="space-y-3"><Alert type="success" showIcon message="请立即保存此密码" description="关闭此窗口后系统不会再次返回它，也不会自动复制到剪贴板。" /><Input.Password readOnly value={issuedPassword} /><p className="text-xs text-slate-500">账号：{selected.username} · 首次登录后必须修改密码</p></div>}
+      {selected && !issuedPassword && <div className="space-y-3"><p>目标：{selected.environment === 'development' ? 'Dev' : '预发布'}，{selected.username}</p><Input.Password autoFocus value={adminPassword} onChange={event => setAdminPassword(event.target.value)} placeholder="输入当前超级管理员密码" onPressEnter={reset} /><Alert type="warning" showIcon message="新密码只显示一次" description="目标账号下次登录必须修改密码；不会显示旧密码。" /></div>}
+      {selected && issuedPassword && <div className="space-y-3"><Alert type="success" showIcon message="请立即保存此密码" description="关闭此窗口后系统不会再次返回它，也不会自动复制到剪贴板。" /><Input.Password readOnly value={issuedPassword} /><p className="text-xs text-slate-500">账号：{selected.username}，首次登录后必须修改密码</p></div>}
     </Modal>
   </div>
 }
@@ -344,7 +343,7 @@ function OverviewTab({
         </Card>
       </div>
 
-      <Panel title="指令核查派生链路" description="显示当前环境实际组件状态、Outbox 聚合积压和读模型开关；未部署或未启用会明确标记">
+      <Panel title="指令核查派生链路">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {(data?.task_pipeline?.components || []).map(component => (
             <div key={component.id} className="grid gap-2 rounded border border-slate-200 p-3 dark:border-slate-700">
@@ -377,13 +376,13 @@ function OverviewTab({
               <span>待发布 {item.pending}</span>
               <span>近 24 小时已发布 {item.statuses.published || 0}</span>
               <span>最久等待 {formatDuration(item.oldest_pending_seconds)}</span>
-              <span className="text-slate-500">死信 {item.statuses.dead_letter || 0} · 阻塞 {item.statuses.blocked || 0}</span>
+              <span className="text-slate-500">死信 {item.statuses.dead_letter || 0}，阻塞 {item.statuses.blocked || 0}</span>
             </div>
           ))}
         </div>
       </Panel>
 
-      <Panel title="容器状态" description="内存按 Docker 口径显示工作内存，可回收文件缓存单独列出；只读显示，不提供重启或命令执行">
+      <Panel title="容器状态" help="工作内存与可回收文件缓存分开统计。">
         <div className="grid gap-4 lg:grid-cols-2">
           {(data?.containers || []).map((container: OpsContainer) => {
             const memoryPercent = container.memory_limit_bytes
@@ -480,7 +479,7 @@ function PerformanceTab({
       <div className="ops-performance-toolbar">
         <div>
           <Badge status={stateMeta.color} text={<strong>当前状态：{data.state_label}</strong>} />
-          <div className="mt-1 text-xs text-slate-500">{stateMeta.description} · 每 5 秒自动刷新</div>
+          <div className="mt-1 text-xs text-slate-500">{stateMeta.description}，每 5 秒自动刷新</div>
         </div>
         <Space wrap>
           <Select
@@ -521,7 +520,7 @@ function PerformanceTab({
       </div>
 
       <div className="ops-performance-chart-grid">
-        <Panel title="响应速度趋势" description="P95 表示 95% 的请求比该数值更快；平均值只作为辅助参考">
+        <Panel title="响应速度趋势" help="P95 表示 95% 的请求在该时长内完成。">
           <div className="ops-performance-chart">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
@@ -537,7 +536,7 @@ function PerformanceTab({
             </ResponsiveContainer>
           </div>
         </Panel>
-        <Panel title="请求量与异常趋势" description="409 并发冲突单独统计，不计入服务端错误率">
+        <Panel title="请求量与异常趋势" help="并发冲突（409）单独统计，不计入服务端错误率。">
           <div className="ops-performance-chart">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={chartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
@@ -596,7 +595,7 @@ function PerformanceTab({
         </div>
       </Panel>
 
-      <Panel title="最慢接口" description="只记录接口模板、请求方式和聚合耗时，不记录查询内容、人员信息或业务正文">
+      <Panel title="最慢接口">
         <AppTable
           rowKey={row => `${row.method}:${row.route}`}
           dataSource={data.endpoint_groups}
@@ -821,7 +820,7 @@ function DatabasesTab() {
         ))}
       </div>
 
-      <Panel title={`${selected} 数据表`} description="行数为 MySQL 估算值；这里只能查看结构，不能修改数据">
+      <Panel title={`${selected} 数据表`} help="表中行数为估算值。">
         <AppTable<any>
           rowKey="name"
           loading={loading}
@@ -1002,7 +1001,7 @@ function BackupsTab() {
         description="平台创建的备份保存 7 天，并始终保留最近一份成功备份。"
       />
 
-      <Panel title="每日自动备份" description="默认每天凌晨 2 点备份三个数据库">
+      <Panel title="每日自动备份" help="默认每天凌晨 2 点备份三个数据库。">
         <Space wrap size="middle">
           <Switch checked={enabled} onChange={setEnabled} />
           <span>{enabled ? '已开启' : '已关闭'}</span>
@@ -1391,7 +1390,7 @@ function AuditTab() {
                   {
                     key: 'target',
                     label: '原始目标',
-                    children: `${row.target_type || '-'} · ${row.target_name || '-'}`,
+                    children: `${row.target_type || '-'}，${row.target_name || '-'}`,
                   },
                   { key: 'ip', label: '来源 IP', children: row.ip_address || '-' },
                   { key: 'agent', label: '浏览器', children: row.user_agent || '-' },
@@ -1450,20 +1449,14 @@ export default function OperationsCenter() {
     <div className="operations-center-layout">
       <Panel
         title="运维中心"
-        description="只读查看底层状态，并安全地创建数据库备份"
+        help="支持查看运行状态和创建备份；系统不提供数据库恢复、备份删除或容器重启操作。"
         extra={(
           <Button icon={<SafetyCertificateOutlined />} onClick={diagnostics} loading={diagnosing}>
             导出诊断包
           </Button>
         )}
-      >
-        <Alert
-          type="success"
-          showIcon
-          message="安全运维模式"
-          description="不提供网页终端、任意 SQL、数据库恢复、备份删除或容器重启。"
-        />
-      </Panel>
+        padded={false}
+      >{null}</Panel>
 
       <Tabs
         className="ops-tabs min-w-0"

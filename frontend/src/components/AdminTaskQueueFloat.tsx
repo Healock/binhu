@@ -146,7 +146,7 @@ function TaskQueueCard({
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-[var(--app-text-tertiary)]">
             <span>{item.category}</span>
-            {item.phase && <span>· {PHASE_LABELS[item.phase] || item.phase}</span>}
+            {item.phase && <span>{PHASE_LABELS[item.phase] || item.phase}</span>}
           </div>
         </div>
         <Tag color={meta.color}>{meta.label}</Tag>

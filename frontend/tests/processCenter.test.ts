@@ -12,7 +12,8 @@ test('不可上传的附件字段不会注册必填表单校验', () => {
 })
 
 test('无可发起流程时入口禁用，且表单使用当前发布版本', () => {
-  assert.match(page, /disabled=\{loading \|\| definitions\.length === 0\}/)
+  assert.match(page, /disabled=\{loading \|\| Boolean\(loadError\) \|\| definitions\.length === 0\}/)
+  assert.match(page, /暂无可发起流程/)
   assert.match(page, /full\.versions\?\.find\(\(version: any\) => Number\(version\.id\) === Number\(full\.current_version_id\)\)/)
   assert.match(page, /selectedDefinition\?\.form_schema\?\.fields/)
 })

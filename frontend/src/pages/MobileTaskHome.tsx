@@ -63,7 +63,7 @@ export default function MobileTaskHome() {
           <section className="mobile-task-hero">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-sm text-white/75">{data.admin_mode ? '全所流口岗' : `${data.person.community}社区`} · {data.person.position}</div>
+                <div className="flex flex-wrap gap-x-3 text-sm text-white/75"><span>{data.admin_mode ? '全所流口岗' : data.person.community}</span><span>{data.person.position}</span></div>
                 <h1 className="mt-1 text-xl font-semibold text-white">{data.admin_mode ? '流口岗任务概览' : `${data.person.name}，今天待核查`}</h1>
               </div>
               <Button

@@ -188,7 +188,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
       if (!blob.type.startsWith('image/')) throw new Error('invalid image')
       setCertificatePreview({
         url: URL.createObjectURL(blob),
-        title: `责任告知书 · ${detail.normalized_address || detail.natural_address || ''}`,
+        title: `责任告知书，${detail.normalized_address || detail.natural_address || ''}`,
       })
     } catch (reason: any) {
       let detailMessage = reason?.response?.data?.detail
@@ -749,7 +749,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
       render: (_, row) => (
         <div className="grid gap-1 text-xs">
           <span>{row.address_match_reason || '尚未生成匹配建议'}</span>
-          {row.address_match_method && <span className="text-[var(--app-text-muted)]">{row.address_match_method} · {Math.round((row.address_match_score || 0) * 100)} 分</span>}
+          {row.address_match_method && <span className="text-[var(--app-text-muted)]">{row.address_match_method}，{Math.round((row.address_match_score || 0) * 100)} 分</span>}
         </div>
       ),
     },
@@ -956,7 +956,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
       onChange={values => setSmallCommunityIds(values)}
       options={smallCommunityOptions.map(item => ({
         value: item.id,
-        label: `${item.name} · ${item.community_name}`,
+        label: `${item.name}，${item.community_name}`,
       }))}
       maxTagCount="responsive"
       placeholder="按小区筛选"
@@ -1229,7 +1229,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
 
   return (
     <div ref={layoutRef} className="registry-management-layout">
-      <PageHeader title={importCenterMode ? '上传文件' : '辖区档案'} description={importCenterMode ? '户号表与小区标注工作簿在此预览并按权限确认导入。' : '长期维护辖区房屋、房东、业主、中介和租房平台关系；业务数据只进入待审核变更。'} />
+      <PageHeader title={importCenterMode ? '房屋档案导入' : '辖区档案'} />
       {error && <Alert type="error" showIcon message={error} />}
       <Panel>
         {!importCenterMode && <Tabs
@@ -1310,8 +1310,8 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
               </Tag>,
               detail: <>
                 {certificateRun.business_date ? `业务日期 ${certificateRun.business_date}` : '等待业务日期'}
-                {certificateRun.current_page > 0 && <> · 已保存至第 {certificateRun.current_page} 页</>}
-                {certificateRunActive && <> · 可以离开本页面，任务会在服务器继续执行</>}
+                {certificateRun.current_page > 0 && <>，已保存至第 {certificateRun.current_page} 页</>}
+                {certificateRunActive && <>，可以离开本页面，任务会在服务器继续执行</>}
               </>,
             } : undefined}
           >
@@ -1493,7 +1493,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
               .filter(item => item.community_id === matchConfirmProperty?.community_id)
               .map(item => ({
                 value: item.id,
-                label: `${item.name}${item.detail_address ? ` · ${item.detail_address}` : ''}`,
+                label: `${item.name}${item.detail_address ? `，${item.detail_address}` : ''}`,
               }))}
             onChange={value => setMatchConfirmEntryId(value)}
           />
@@ -1666,7 +1666,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
                 <Space size={[6, 6]} wrap>
                   {match.candidates.slice(0, 5).map((candidate: any) => (
                     <Tag key={`${candidate.entry_id}-${candidate.community_id || 0}`}>
-                      {candidate.name} · {candidate.community_name || '社区未确定'} · {Math.round((candidate.score || 0) * 100)} 分
+                      {candidate.name}，{candidate.community_name || '社区未确定'}，{Math.round((candidate.score || 0) * 100)} 分
                     </Tag>
                   ))}
                 </Space>
@@ -1772,16 +1772,16 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
                 { title: '走访人', dataIndex: 'operator_name', width: 110, responsivePriority: 'always' },
                 { title: '进入方式', dataIndex: 'entry_method', width: 90, responsivePriority: 'wide' },
                 { title: '房间核查', dataIndex: 'room_check_count', width: 100, responsivePriority: 'standard' },
-                { title: '变动', width: 170, responsivePriority: 'wide', render: (_, row) => `新增 ${row.added_count} · 变更 ${row.changed_count} · 注销 ${row.cancelled_count}` },
+                { title: '变动', width: 170, responsivePriority: 'wide', render: (_, row) => `新增 ${row.added_count}，变更 ${row.changed_count}，注销 ${row.cancelled_count}` },
                 { title: '星级评定', dataIndex: 'star_rating', width: 130, responsivePriority: 'always', render: value => value ? <Tag color="gold">{value}</Tag> : '-' },
                 { title: '得分', dataIndex: 'score', width: 90, responsivePriority: 'standard', render: value => value ?? '-' },
                 { title: '走访地址', dataIndex: 'address', width: 260, ellipsis: true, responsivePriority: 'wide' },
               ] as ResponsiveColumns<RegistryPropertyVisit>}
             />
           </Panel>}
-          {detail.aliases && <Panel title="地址别名"><Space wrap>{detail.aliases.length ? detail.aliases.map((item: any) => <Tag key={item.id} color={item.enabled ? 'blue' : undefined}>{item.alias}{item.enabled ? '' : ' · 已停用'}{canManage && <Button type="link" size="small" onClick={async () => { await registryApi.changeAliasStatus(item.id, { status: item.enabled ? 'inactive' : 'active' }); setDetail(await registryApi.property(detail.id)) }}>{item.enabled ? '停用' : '启用'}</Button>}</Tag>) : '暂无'}</Space></Panel>}
+          {detail.aliases && <Panel title="地址别名"><Space wrap>{detail.aliases.length ? detail.aliases.map((item: any) => <Tag key={item.id} color={item.enabled ? 'blue' : undefined}>{item.alias}{item.enabled ? '' : '，已停用'}{canManage && <Button type="link" size="small" onClick={async () => { await registryApi.changeAliasStatus(item.id, { status: item.enabled ? 'inactive' : 'active' }); setDetail(await registryApi.property(detail.id)) }}>{item.enabled ? '停用' : '启用'}</Button>}</Tag>) : '暂无'}</Space></Panel>}
           {detail.phones && <Panel title="联系电话" extra={canManage ? <Button size="small" icon={<PlusOutlined />} onClick={() => { form.resetFields(); setModal('phone') }}>添加号码</Button> : undefined}>
-            <Space wrap>{detail.phones.length ? detail.phones.map((item: any) => <Tag key={item.id} color={item.is_primary ? 'blue' : undefined}>{item.phone}{item.is_primary ? ' · 主号码' : ''}</Tag>) : '暂无'}</Space>
+            <Space wrap>{detail.phones.length ? detail.phones.map((item: any) => <Tag key={item.id} color={item.is_primary ? 'blue' : undefined}>{item.phone}{item.is_primary ? '，主号码' : ''}</Tag>) : '暂无'}</Space>
           </Panel>}
           {detail.people && <Panel title="房屋人员关系"><AppTable rowKey="relation_id" pagination={false} dataSource={detail.people} columns={[{ title: '姓名', dataIndex: 'person_name' }, { title: '角色', dataIndex: 'role_name' }, { title: '生效', dataIndex: 'valid_from' }, { title: '结束', dataIndex: 'valid_to' }, { title: '操作', render: (_: unknown, row: any) => canManage && !row.valid_to && <Popconfirm title="结束该关系？" onConfirm={() => void endRelation('person', row)}><Button type="link" size="small">结束</Button></Popconfirm> }]} /></Panel>}
           {detail.organizations && <Panel title="房屋机构关系"><AppTable rowKey="relation_id" pagination={false} dataSource={detail.organizations} columns={[{ title: '机构', dataIndex: 'organization_name' }, { title: '角色', dataIndex: 'role_name' }, { title: '生效', dataIndex: 'valid_from' }, { title: '结束', dataIndex: 'valid_to' }, { title: '操作', render: (_: unknown, row: any) => canManage && !row.valid_to && <Popconfirm title="结束该关系？" onConfirm={() => void endRelation('organization', row)}><Button type="link" size="small">结束</Button></Popconfirm> }]} /></Panel>}

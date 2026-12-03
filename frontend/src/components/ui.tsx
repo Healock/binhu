@@ -1,5 +1,12 @@
 import type { ReactNode } from 'react'
-import { Alert, Empty, Spin } from 'antd'
+import { Alert, Button, Empty, Spin, Tooltip } from 'antd'
+import { QuestionCircleOutlined } from '@ant-design/icons'
+
+export function HelpHint({ label, children }: { label: string; children: ReactNode }) {
+  return <Tooltip title={children} trigger={['hover', 'focus', 'click']}>
+    <Button type="text" size="small" aria-label={label} icon={<QuestionCircleOutlined />} />
+  </Tooltip>
+}
 
 interface PageHeaderProps {
   title: string
@@ -21,6 +28,7 @@ export function PageHeader({ title, description, actions }: PageHeaderProps) {
 
 interface PanelProps {
   title?: string
+  help?: ReactNode
   description?: string
   extra?: ReactNode
   children: ReactNode
@@ -28,14 +36,14 @@ interface PanelProps {
   className?: string
 }
 
-export function Panel({ title, description, extra, children, padded = true, className = '' }: PanelProps) {
+export function Panel({ title, help, description, extra, children, padded = true, className = '' }: PanelProps) {
   const hasHeader = title || description || extra
   return (
     <section className={`app-card ${className}`.trim()}>
       {hasHeader && (
         <div className="app-card__header">
           <div>
-            {title && <h2 className="app-card__title">{title}</h2>}
+            {title && <div className="flex flex-wrap items-center gap-1"><h2 className="app-card__title">{title}</h2>{help && <HelpHint label={`${title}说明`}>{help}</HelpHint>}</div>}
             {description && <p className="app-card__description">{description}</p>}
           </div>
           {extra}

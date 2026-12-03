@@ -22,8 +22,8 @@ import { createResilientPoller } from '../utils/resilientPolling'
 export default function Login() {
   const { login, clientVersion, environment } = useAuth()
   const environmentHeading = environment === 'development'
-    ? 'Dev 环境 · 虚构数据'
-    : environment === 'staging' ? '预发布环境 · 脱敏数据' : '登录系统'
+    ? 'Dev 环境，虚构数据'
+    : environment === 'staging' ? '预发布环境，脱敏数据' : '登录系统'
   const navigate = useNavigate()
   const storage = getSafeLocalStorage()
   const [initialUsernames] = useState(() => readRememberedUsernames(storage))
@@ -106,32 +106,22 @@ export default function Login() {
       <section
         className="login-brand-panel"
         style={{ backgroundImage: `url(${loginBlueGrid})` }}
-        aria-label="数智赋能，守护平安滨湖"
+        aria-hidden="true"
       >
         <img className="login-brand-panel__city" src={loginSilkCity} alt="" aria-hidden="true" />
 
         <div className="login-brand-panel__agency">
           <span className="login-brand-panel__agency-mark">吴</span>
-          <span>吴江公安 · 智慧警务</span>
+          <span>吴江公安</span>
         </div>
 
-        <div className="login-brand-panel__message">
-          <div className="login-brand-panel__location">SUZHOU · WUJIANG</div>
-          <h1>
-            <span>数智赋能</span>
-            <span>守护平安滨湖</span>
-          </h1>
-        </div>
-
-        <div className="login-brand-panel__values">智慧 <i /> 协同 <i /> 高效</div>
       </section>
 
       <main className="login-form-panel">
         <div className="login-form-shell">
           <header className="login-product-brand">
             <img src={policeEmblem} alt="中华人民共和国人民警察警徽" />
-            <h2>滨湖公安智慧平台</h2>
-            <p>BINHU PUBLIC SECURITY SMART PLATFORM</p>
+            <h1>滨湖公安智慧平台</h1>
           </header>
 
           <div className="login-form-card">
@@ -167,7 +157,6 @@ export default function Login() {
             )}
             <div className="login-form-card__heading">
               <h3>{environmentHeading}</h3>
-              <p>请使用平台账号进入系统</p>
             </div>
 
             <form onSubmit={handleSubmit} className="login-form">

@@ -1106,8 +1106,8 @@ test('批量分配界面展示逐条跳过和失败原因', () => {
     'utf8',
   )
   assert.match(source, /本次分配结果明细/)
-  assert.match(source, /失败：\{item\.row_key\} · \{item\.reason\}/)
-  assert.match(source, /跳过：\{item\.row_key\} · \{item\.reason\}/)
+  assert.match(source, /失败：\{item\.row_key\}，\{item\.reason\}/)
+  assert.match(source, /跳过：\{item\.row_key\}，\{item\.reason\}/)
 })
 
 test('模型三备注会进入手机任务编辑字段', () => {

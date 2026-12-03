@@ -295,7 +295,7 @@ export default function VenueCodeManagement() {
         <div>最近成功时间：{formatTime(cloud.last_success_at, systemTimezone)}</div>
       </div> : '云端同步未启用，当前使用本地场所码。'}>
         <Button type="text" icon={<QuestionCircleOutlined />} aria-label="二维码同步状态" />
-      </Tooltip> : undefined} items={[{ key: 'venue', label: '场所登记码', children: <>
+      </Tooltip> : undefined} items={[{ key: 'venue', label: '场所登记码', children: <div className="venue-code-tab-content">
       <Panel title="场所目录" padded={false}>
         <div className="p-4 flex flex-wrap items-center justify-between gap-3">
           <span>共 {venues.length} 个场所</span>
@@ -386,11 +386,14 @@ export default function VenueCodeManagement() {
           scroll={{ x: 900 }}
         />
       </Panel>
-      </> }, { key: 'drinking', label: '饮酒报备码', children: <>
+      </div> }, { key: 'drinking', label: '饮酒报备码', children: <div className="venue-code-tab-content">
         <Panel title="全所饮酒报备二维码" padded={false}>
           <div className="p-4 flex flex-wrap items-center gap-3">
-            <Tag color={drinkingForm?.status === 'active' ? 'success' : 'default'}>{drinkingForm?.status === 'active' ? '已启用' : '未启用'}</Tag>
-            <Tag>{drinkingForm?.cloud_sync_status === 'confirmed' ? '云端已确认' : drinkingForm?.cloud_sync_status === 'pending' ? '云端同步中' : '尚未创建'}</Tag>
+            {!drinkingForm?.exists ? <Tag>{loading ? '读取中' : '尚未创建'}</Tag> : <>
+              <Tag color={drinkingForm.status === 'active' ? 'success' : 'default'}>{drinkingForm.status === 'active' ? '已启用' : '已停用'}</Tag>
+              {drinkingForm.cloud_sync_status === 'confirmed' && <Tag color="success">云端已确认</Tag>}
+              {drinkingForm.cloud_sync_status === 'pending' && <Tag color="processing">云端同步中</Tag>}
+            </>}
             <Space wrap>
               {canManage && !drinkingForm?.exists && <Button type="primary" onClick={async () => { try { await createDrinkingFormCode(); message.success('饮酒报备二维码已创建'); await load() } catch (reason: unknown) { message.error(apiErrorMessage(reason, '创建失败')) } }}>创建二维码</Button>}
               {canManage && drinkingForm?.exists && <Button onClick={async () => { try { await updateDrinkingFormStatus(drinkingForm.status === 'active' ? 'inactive' : 'active'); await load() } catch (reason: unknown) { message.error(apiErrorMessage(reason, '更新失败')) } }}>{drinkingForm.status === 'active' ? '停用' : '启用'}</Button>}
@@ -400,10 +403,10 @@ export default function VenueCodeManagement() {
           </div>
         </Panel>
         <Panel title="饮酒报备记录" padded={false}>
-          <div className="p-4 flex flex-wrap items-center gap-3"><Form layout="inline" onFinish={async values => { const filters = { keyword: values.keyword?.trim() || undefined, start: values.range?.[0]?.toISOString(), end: values.range?.[1]?.toISOString() }; setDrinkingFilters(filters); try { const result = await listDrinkingReports(filters); setDrinkingReports(result.data) } catch (reason: unknown) { message.error(apiErrorMessage(reason, '饮酒报备查询失败')) } }}><Form.Item name="keyword"><Input allowClear placeholder="姓名、单位、地点、事由、责任领导" style={{ width: 280 }} /></Form.Item><Form.Item name="range"><DatePicker.RangePicker showTime /></Form.Item><Button type="primary" htmlType="submit">查询</Button></Form></div>
+          <div className="venue-visit-content"><Form className="venue-visit-filters venue-drinking-filters" layout="vertical" onFinish={async values => { const filters = { keyword: values.keyword?.trim() || undefined, start: values.range?.[0]?.toISOString(), end: values.range?.[1]?.toISOString() }; setDrinkingFilters(filters); try { const result = await listDrinkingReports(filters); setDrinkingReports(result.data) } catch (reason: unknown) { message.error(apiErrorMessage(reason, '饮酒报备查询失败')) } }}><Form.Item name="keyword" label="关键词"><Input allowClear placeholder="姓名、单位、地点、事由、责任领导" /></Form.Item><Form.Item name="range" label="报备时间"><DatePicker.RangePicker showTime className="venue-visit-range" /></Form.Item><div className="venue-visit-actions"><Button type="primary" htmlType="submit">查询</Button></div></Form></div>
           <Table rowKey="id" dataSource={drinkingReports} scroll={{ x: 1100 }} columns={[{ title: '姓名', dataIndex: 'name' }, { title: '单位职务', dataIndex: 'unit_position' }, { title: '饮酒时间', dataIndex: 'drinking_at', render: (value: string | null) => formatTime(value, systemTimezone) }, { title: '饮酒地点', dataIndex: 'drinking_place' }, { title: '邀约人', dataIndex: 'inviter' }, { title: '责任领导', dataIndex: 'responsible_leader_name' }, { title: '操作', render: (_: unknown, row: DrinkingReport) => <Button type="link" onClick={async () => { try { const detail = await getDrinkingReport(row.id); Modal.info({ title: '饮酒报备详情', width: 760, content: <DrinkingReportDetail detail={detail} timezone={systemTimezone} onExport={async () => { const blob = await exportDrinkingReportPdf(row.id); await downloadBlob(blob, `饮酒报备单-${row.name}.pdf`) }} /> }) } catch (reason: unknown) { message.error(apiErrorMessage(reason, '详情读取失败')) } }}>查看详情</Button> }]} />
         </Panel>
-      </> }, { key: 'custom-forms', label: '自定义表单码', children: <CustomQrForms canManage={canManage} /> }]}/>
+      </div> }, { key: 'custom-forms', label: '自定义表单码', children: <CustomQrForms canManage={canManage} /> }]}/>
       <Modal title={editing ? '编辑场所' : '新增场所'} open={modalOpen} onCancel={() => setModalOpen(false)} onOk={save}>
         <Form form={form} layout="vertical">
           <Form.Item name="name" label="场所名称" rules={[{ required: true }]}><Input /></Form.Item>

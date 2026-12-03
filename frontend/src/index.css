@@ -33,11 +33,15 @@
   }
 }
 
+.desktop-app-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  max-width: 1600px;
+  margin-inline: auto;
+  padding: 8px 24px 0;
+}
+
 .online-presence-indicator {
-  position: fixed;
-  z-index: 36;
-  top: 14px;
-  right: 22px;
   display: inline-flex;
   min-width: 66px;
   height: 36px;
@@ -51,13 +55,6 @@
   background: color-mix(in srgb, var(--app-surface) 96%, transparent);
   box-shadow: var(--app-shadow-sm);
   backdrop-filter: blur(10px);
-}
-
-/* The desktop clients use a frameless, 44px custom title bar. Keep the
- * presence control below that chrome instead of letting the title bar cover
- * its hit target. Browser and mobile layouts retain the compact top offset. */
-html.desktop-shell .online-presence-indicator {
-  top: 54px;
 }
 
 /* Ant Design mounts transient overlays directly under body, outside
@@ -443,12 +440,6 @@ html.desktop-shell .ant-notification-topRight {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-}
-
-@media (min-width: 768px) {
-  .app-content {
-    padding-top: 72px;
-  }
 }
 
 @media (max-width: 767px) {
@@ -3979,6 +3970,7 @@ html.desktop-shell .ant-notification-topRight {
 
 .police-dispatch-panel__content {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   min-width: 0;
   padding: 20px;
@@ -3986,6 +3978,7 @@ html.desktop-shell .ant-notification-topRight {
 
 .police-dispatch-panel__preview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
@@ -5442,7 +5435,7 @@ html[data-theme='dark'] ::selection {
   filter: drop-shadow(0 10px 18px rgb(39 54 82 / 0.12));
 }
 
-.login-product-brand h2 {
+.login-product-brand h1 {
   margin: 0;
   color: #173c6a;
   font-size: 30px;
@@ -5677,7 +5670,7 @@ html[data-theme='dark'] .login-product-brand img {
   filter: drop-shadow(0 12px 24px rgb(0 0 0 / 0.34));
 }
 
-html[data-theme='dark'] .login-product-brand h2 {
+html[data-theme='dark'] .login-product-brand h1 {
   color: #dcecff;
 }
 
@@ -5786,7 +5779,7 @@ html[data-theme='dark'] .login-maintenance-alert.ant-alert-info {
     margin-bottom: 10px;
   }
 
-  .login-product-brand h2 {
+  .login-product-brand h1 {
     font-size: clamp(22px, 7vw, 28px);
   }
 
@@ -5827,7 +5820,7 @@ html[data-theme='dark'] .login-maintenance-alert.ant-alert-info {
     margin-bottom: 8px;
   }
 
-  .login-product-brand h2 {
+  .login-product-brand h1 {
     font-size: 25px;
   }
 
@@ -5861,7 +5854,7 @@ html[data-theme='dark'] .login-maintenance-alert.ant-alert-info {
     margin-bottom: 5px;
   }
 
-  .login-product-brand h2 {
+  .login-product-brand h1 {
     font-size: 22px;
   }
 
@@ -5939,11 +5932,6 @@ html.desktop-shell .app-shell--shadow {
 
 .app-shell--shadow .mobile-app-header {
   top: calc(var(--environment-chrome-height, 0px) + var(--environment-banner-height)) !important;
-}
-
-.app-shell--shadow > .online-presence-indicator,
-html.desktop-shell .app-shell--shadow > .online-presence-indicator {
-  top: calc(var(--environment-chrome-height, 0px) + var(--environment-banner-height) + 14px);
 }
 
 .community-name-cell {
@@ -6499,6 +6487,21 @@ html.native-mobile-shell .app-sidebar__item-label {
 
 .app-shell--compact .app-content {
   padding: 16px;
+}
+
+@media (max-width: 767px) {
+  .mobile-app-header {
+    height: calc(56px + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  html:not(.native-mobile-shell) .app-shell .app-content {
+    padding-top: calc(72px + env(safe-area-inset-top, 0px));
+  }
+
+  html.native-mobile-shell .mobile-app-header {
+    flex-basis: calc(56px + env(safe-area-inset-top, 0px));
+  }
 }
 
 .app-shell--compact .app-page {
@@ -9350,6 +9353,12 @@ html[data-theme='dark'] .fullscreen-notice__panel { box-shadow: 0 24px 70px rgb(
 .member-department-cascader-popup { max-width: calc(100vw - 32px); }
 .member-department-cascader-popup .ant-cascader-menus { max-width: calc(100vw - 32px); overflow-x: auto; }
 .member-department-cascader-popup .ant-cascader-menu { flex-shrink: 0; max-height: min(300px, 50vh); }
+.venue-code-tab-content {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+
 .venue-visit-content {
   display: grid;
   gap: 12px;
@@ -9391,6 +9400,11 @@ html[data-theme='dark'] .fullscreen-notice__panel { box-shadow: 0 24px 70px rgb(
 .venue-visit-filters .ant-input,
 .venue-visit-range {
   width: 100%;
+  min-width: 0;
+}
+
+.venue-visit-filters.venue-drinking-filters {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
 }
 
 .venue-visit-actions {
@@ -9413,7 +9427,12 @@ html[data-theme='dark'] .fullscreen-notice__panel { box-shadow: 0 24px 70px rgb(
     padding: 12px;
   }
 
-  .venue-visit-filters {
+  .venue-code-tab-content {
+    gap: 12px;
+  }
+
+  .venue-visit-filters,
+  .venue-visit-filters.venue-drinking-filters {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }

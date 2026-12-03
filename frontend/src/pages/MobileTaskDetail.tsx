@@ -874,16 +874,16 @@ export default function MobileTaskDetail({ mode = 'tasks' }: { mode?: 'tasks' | 
         return {
           type: 'warning' as const,
           message: '全民防返回非本辖区',
-          description: `${qmfLegacyStatus.result_text || '非本辖区'}${qmfLegacyStatus.checked_at ? ` · ${qmfLegacyStatus.checked_at}` : ''}；平台只读展示，不会自动提交。`,
+          description: `${qmfLegacyStatus.result_text || '非本辖区'}${qmfLegacyStatus.checked_at ? `，${qmfLegacyStatus.checked_at}` : ''}；平台只读展示，不会自动提交。`,
         }
       case 'completed_match':
         return {
           type: 'success' as const,
           message: '全民防已反馈，无需重复登记',
-          description: `${qmfLegacyStatus.result_text || '结果已确认'}${qmfLegacyStatus.checked_at ? ` · ${qmfLegacyStatus.checked_at}` : ''} · ${qmfLegacyStatus.origin === 'binhu_automatic' ? '由滨湖平台完成' : 'APP 手工或其他渠道完成'}`,
+          description: `${qmfLegacyStatus.result_text || '结果已确认'}${qmfLegacyStatus.checked_at ? `，${qmfLegacyStatus.checked_at}` : ''}，${qmfLegacyStatus.origin === 'binhu_automatic' ? '由滨湖平台完成' : 'APP 手工或其他渠道完成'}`,
         }
       case 'completed_mismatch':
-        return { type: 'error' as const, message: '全民防反馈结果与平台核查结果不一致', description: `${qmfLegacyStatus.result_text || '结果待核对'}${qmfLegacyStatus.checked_at ? ` · ${qmfLegacyStatus.checked_at}` : ''}，请先人工核对。` }
+        return { type: 'error' as const, message: '全民防反馈结果与平台核查结果不一致', description: `${qmfLegacyStatus.result_text || '结果待核对'}${qmfLegacyStatus.checked_at ? `，${qmfLegacyStatus.checked_at}` : ''}，请先人工核对。` }
       case 'ambiguous':
         return { type: 'warning' as const, message: '全民防存在多条匹配记录', description: '请在全民防系统中人工核对。' }
       case 'station_mismatch':
@@ -909,7 +909,7 @@ export default function MobileTaskDetail({ mode = 'tasks' }: { mode?: 'tasks' | 
           <div className="min-w-0">
             <div className="text-xs text-[var(--app-text-secondary)]">{data.task.parser_type}</div>
             <h1 className="mt-1 text-xl font-semibold text-[var(--app-text-strong)]">{title || '未填写姓名'}</h1>
-            <p className="mt-1 text-sm text-[var(--app-text-secondary)]">{data.task.community} · {inspector || '待分配'}</p>
+            <div className="mt-1 flex flex-wrap gap-x-3 text-sm text-[var(--app-text-secondary)]"><span>{data.task.community}</span><span>{inspector || '待分配'}</span></div>
             {taskDate && <p className="mt-1 text-xs text-[var(--app-text-muted)]">任务时间 {taskDate}</p>}
           </div>
           {(selectedSource?.needs_review || data.task.conflict) && <Tag color="warning">需复核</Tag>}
@@ -919,7 +919,7 @@ export default function MobileTaskDetail({ mode = 'tasks' }: { mode?: 'tasks' | 
           <div className="mt-3 flex flex-wrap gap-2">
             {data.task.watch_marks.map(mark => (
               <Tag key={mark.category_id} color={mark.color}>
-                {mark.name}{mark.source_type ? ` · ${mark.source_type}` : ''}
+                {mark.name}{mark.source_type ? `，${mark.source_type}` : ''}
               </Tag>
             ))}
           </div>
@@ -1129,7 +1129,7 @@ export default function MobileTaskDetail({ mode = 'tasks' }: { mode?: 'tasks' | 
               ]}
             />
           ) : (
-            <Alert className="mt-4" type="info" showIcon message="尚未关联辖区档案房屋" description="待登记可直接填写并保存地址。需要居住证自动确认时，再从当前任务社区的房屋档案中选择对应房屋。" />
+            <Alert className="mt-4" type="info" showIcon message="未关联房屋" description="待登记可直接填写并保存地址。需要居住证自动确认时，再从当前任务社区的房屋档案中选择对应房屋。" />
           )}
           {data.registration_manual_confirm_allowed
             && registrationLink.status === 'review_required'

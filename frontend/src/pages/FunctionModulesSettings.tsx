@@ -104,7 +104,7 @@ export default function FunctionModulesSettings() {
 
   return (
     <div className="app-page min-w-0">
-      <PageHeader title="功能模块" description="维护部门归属和访问门禁；保存后下一次请求读取新版本快照。" />
+      <PageHeader title="功能模块" />
       <Panel>
         <div className="grid gap-3">
           <Alert type="info" showIcon message="模块可以同时归属多个部门。访问按人员部门向上追溯层级判断，不使用部门类型替代；公共模块无需绑定部门。" />

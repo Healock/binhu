@@ -193,7 +193,6 @@ export default function PoliceAddressManagement() {
     <div className="app-page min-w-0">
       <PageHeader
         title="小区管理"
-        description="维护居民小区、工地宿舍、公寓、别名和正式社区；公寓和工地宿舍只参与社区匹配，不会自动判定为无需登记"
       />
       {error && <Alert type="error" showIcon message={error} />}
 

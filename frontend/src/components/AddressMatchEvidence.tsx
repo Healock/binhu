@@ -28,7 +28,7 @@ export default function AddressMatchEvidence({ match }: { match?: MobileTaskAddr
     {!!match?.candidates?.length && <ul className="address-candidate-evidence" aria-label="候选匹配得分">
       {match.candidates.map((candidate, index) => <li key={`${candidate.entry_id}-${index}`}>
         <div><strong>{String(candidate.name || '未命名候选')}</strong><span>{String(candidate.community_name || '社区未确定')}</span><span>得分 {matchScoreText(candidate.score)}</span></div>
-        <span className="address-muted">{[candidate.method, candidate.reason].filter(Boolean).map(String).join(' · ') || '暂无匹配依据'}</span>
+        <span className="address-muted">{[candidate.method, candidate.reason].filter(Boolean).map(String).join('，') || '暂无匹配依据'}</span>
       </li>)}
     </ul>}
   </div>

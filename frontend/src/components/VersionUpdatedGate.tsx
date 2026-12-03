@@ -161,7 +161,7 @@ export default function VersionUpdatedGate() {
       title={announcement.title}
       titleId={`important-announcement-${announcement.id}`}
       mark={<NotificationOutlined />}
-      subtitle={<span>重要公告 · 登录后须确认阅读</span>}
+      subtitle={<span>重要公告，登录后须确认阅读</span>}
       confirmText="我已阅读"
       confirmLoading={announcementLoading}
       onConfirm={() => void acknowledgeAnnouncement()}

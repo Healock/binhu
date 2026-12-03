@@ -118,7 +118,7 @@ export default function Layout() {
 
   useEffect(() => {
     const baseTitle = '滨湖智慧平台'
-    document.title = isShadow ? `${baseTitle} · ${environmentLabel}` : baseTitle
+    document.title = isShadow ? `${baseTitle}，${environmentLabel}` : baseTitle
     return () => { document.title = baseTitle }
   }, [isShadow, environmentLabel])
 
@@ -141,7 +141,7 @@ export default function Layout() {
       {isShadow && (
         <div ref={environmentBannerRef} className="shadow-environment-banner" role="status">
           <strong>{environmentLabel || '影子压测环境'}</strong>
-          <span>{environment === 'shadow' ? '全部为虚构数据' : environment === 'staging' ? '脱敏验证数据' : '虚构开发数据'} · 不会写入正式业务</span>
+          <span>{environment === 'shadow' ? '全部为虚构数据' : environment === 'staging' ? '脱敏验证数据' : '虚构开发数据'}，不会写入正式业务</span>
           {loadTestRunId && <span>运行编号：{loadTestRunId}</span>}
         </div>
       )}
@@ -232,7 +232,6 @@ export default function Layout() {
         )}
       </header>
 
-      {!mobile && <OnlinePresenceIndicator />}
       <FloatingActionMenu>
         <AdminTaskQueueFloat />
         <MyTaskHistoryFloat />
@@ -336,7 +335,7 @@ export default function Layout() {
               >
                 <div className="truncate text-sm font-semibold text-slate-800">{getUserDisplayName(user)}</div>
                 <div className="mt-0.5 truncate text-xs text-slate-500">
-                  {user.username} · {user.permission_group?.name || ROLE_LABELS[user.role] || user.role}
+                  {user.username}，{user.permission_group?.name || ROLE_LABELS[user.role] || user.role}
                 </div>
                 {isShadow && <div className="mt-0.5 truncate text-[10px] font-semibold text-orange-700">{environmentLabel}</div>}
               </button>
@@ -355,7 +354,8 @@ export default function Layout() {
       </aside>
 
       <main ref={mainRef} className="min-w-0 flex-1 overflow-auto">
-        <div className={`app-content p-4 pt-[72px] md:p-6 ${
+        {!mobile && <div className="desktop-app-toolbar"><OnlinePresenceIndicator /></div>}
+        <div className={`app-content p-4 md:p-6 ${
           mobileNavigationMode === 'dock'
             ? 'app-content--mobile-dock'
             : ''

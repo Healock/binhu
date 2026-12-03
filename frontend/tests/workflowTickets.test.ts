@@ -41,7 +41,7 @@ test('数据上传中心移除自购自住名单入口并拆分文件与外部�
   assert.match(pageSource, /label: '上传文件'/)
   assert.match(pageSource, /label: '读取外部'/)
   assert.match(pageSource, /ExternalAcquisitionWorkbench/)
-  assert.match(pageSource, /自动任务默认关闭/)
+  assert.doesNotMatch(pageSource, /自动任务默认关闭/)
   assert.doesNotMatch(pageSource, /canManageSchedules/)
 })
 

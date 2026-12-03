@@ -244,10 +244,9 @@ export default function PermissionGroups() {
     <div className="app-page space-y-5">
       <PageHeader
         title="权限组管理"
-        description="岗位决定默认权限；单个账号也可以在用户管理中单独指定"
         actions={<Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>新建权限组</Button>}
       />
-      <Panel title="岗位默认权限" description="人员岗位变化后，继承岗位的账号会自动跟随">
+      <Panel title="岗位默认权限" help="继承岗位权限的账号随岗位调整；单独指定权限可到用户管理设置。">
         <AppTable
           columns={positionColumns}
           dataSource={POSITIONS.map(position => ({ position }))}

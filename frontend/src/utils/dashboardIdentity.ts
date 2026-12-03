@@ -7,5 +7,5 @@ export function formatDashboardIdentityContext(
   const distinctDepartments = departments.filter(
     (name) => name && !communityNames.has(name),
   )
-  return [...distinctDepartments, scopeLabel].filter(Boolean).join(' · ') || '未关联部门'
+  return [...distinctDepartments, scopeLabel].filter(Boolean).join('，') || '未关联部门'
 }

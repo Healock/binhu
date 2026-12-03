@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert, Button, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag, Timeline, Tooltip, message,
+  Alert, Button, Descriptions, Drawer, Empty, Form, Input, InputNumber, Modal, Select, Space, Table, Tabs, Tag, Timeline, message,
 } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { PageHeader, Panel } from '../components/ui'
 import { processApi } from '../api/client'
 import { useAuth } from '../context/AuthContext'
+import { Link } from 'react-router-dom'
 
 function errorText(error: any, fallback: string) { return error?.response?.data?.detail || error?.message || fallback }
 function statusLabel(value: string) { return ({ running: '处理中', pending: '待处理', completed: '已完成', returned: '待重提', admin_hold: '待管理员处理', terminated: '已终止' } as Record<string, string>)[value] || value }
@@ -54,10 +55,18 @@ function renderFormField(field: any, people: any[]) {
 
 export default function ProcessCenter() {
   const { user } = useAuth(); const canCreate = Boolean(user?.permissions?.includes('workflow.ticket.create')); const canHandle = Boolean(user?.permissions?.includes('workflow.ticket.handle') || user?.permissions?.includes('workflow.ticket.manage')); const canManage = Boolean(user?.permissions?.includes('workflow.ticket.manage') || ['admin', 'super_admin'].includes(user?.role || ''))
-  const [definitions, setDefinitions] = useState<any[]>([]); const [tasks, setTasks] = useState<any[]>([]); const [adminHolds, setAdminHolds] = useState<any[]>([]); const [instances, setInstances] = useState<any[]>([]); const [detail, setDetail] = useState<any | null>(null); const [members, setMembers] = useState<any[]>([]); const [loading, setLoading] = useState(false); const [createOpen, setCreateOpen] = useState(false); const [selectedDefinition, setSelectedDefinition] = useState<any | null>(null); const [form] = Form.useForm(); const [actionForm] = Form.useForm(); const [resubmitForm] = Form.useForm()
-  const load = async () => { setLoading(true); try { const requests = [processApi.definitions(), processApi.tasks(), processApi.instances()]; if (canManage) requests.push(processApi.adminHolds()); const [definitionResult, taskResult, instanceResult, holdResult] = await Promise.all(requests); setDefinitions(definitionResult.data.filter((item: any) => item.enabled && item.current_version_id)); setTasks(taskResult.data); setInstances(instanceResult.data); setAdminHolds(holdResult?.data || []) } catch (error) { message.error(errorText(error, '流程中心读取失败')) } finally { setLoading(false) } }
+  const [definitions, setDefinitions] = useState<any[]>([]); const [tasks, setTasks] = useState<any[]>([]); const [adminHolds, setAdminHolds] = useState<any[]>([]); const [instances, setInstances] = useState<any[]>([]); const [detail, setDetail] = useState<any | null>(null); const [members, setMembers] = useState<any[]>([]); const [loading, setLoading] = useState(true); const [createOpen, setCreateOpen] = useState(false); const [selectedDefinition, setSelectedDefinition] = useState<any | null>(null); const [form] = Form.useForm(); const [actionForm] = Form.useForm(); const [resubmitForm] = Form.useForm()
+  const [loadError, setLoadError] = useState('')
+  const [chooserOpen, setChooserOpen] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const openingRef = useRef(false)
+  const canConfigure = Boolean(user?.permissions?.includes('workflow.config.manage') && user.available_modules?.includes('platform_admin'))
+  const load = async () => { setLoading(true); setLoadError(''); try { const requests = [processApi.definitions(), processApi.tasks(), processApi.instances()]; if (canManage) requests.push(processApi.adminHolds()); const [definitionResult, taskResult, instanceResult, holdResult] = await Promise.all(requests); setDefinitions(definitionResult.data.filter((item: any) => item.enabled && item.current_version_id)); setTasks(taskResult.data); setInstances(instanceResult.data); setAdminHolds(holdResult?.data || []) } catch (error) { setLoadError(errorText(error, '流程中心读取失败')) } finally { setLoading(false) } }
   useEffect(() => { void load(); void processApi.members().then(result => setMembers(result.data || [])).catch(() => {}) }, [])
   const openCreate = async (definition: any) => {
+    if (openingRef.current) return
+    openingRef.current = true
+    setOpening(true)
     try {
       const full = await processApi.definition(definition.id)
       const currentVersion = full.versions?.find((version: any) => Number(version.id) === Number(full.current_version_id))
@@ -73,9 +82,13 @@ export default function ProcessCenter() {
       setSelectedDefinition({ ...full, currentVersion })
       form.resetFields()
       form.setFieldsValue({ form_data: defaults.form_data || {} })
+      setChooserOpen(false)
       setCreateOpen(true)
     } catch (error) {
-      message.error(errorText(error, '流程定义读取失败'))
+      message.error(errorText(error, '流程定义读取失败，请重试'))
+    } finally {
+      openingRef.current = false
+      setOpening(false)
     }
   }
   const create = async () => { if (!selectedDefinition) return; try { const values = await form.validateFields(); await processApi.start({ process_version_id: selectedDefinition.current_version_id, title: values.title, description: values.description || '', form_data: values.form_data || {} }); message.success('流程已发起'); setCreateOpen(false); await load() } catch (error: any) { if (!error?.errorFields) message.error(errorText(error, '流程发起失败')) } }
@@ -113,7 +126,24 @@ export default function ProcessCenter() {
     ? [...events].reverse().find(event => event.event_type === 'task_returned')
     : undefined
   const currentTask = useMemo(() => detail?.tasks?.find((task: any) => task.status === 'pending' && task.assignees?.includes(user?.id)), [detail, user?.id])
-  return <div className="grid gap-4"><PageHeader title="流程中心" actions={<Space><Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>{canCreate && <Tooltip title={!loading && definitions.length === 0 ? '当前没有可发起的已发布流程' : null}><span><Button type="primary" icon={<PlusOutlined />} disabled={loading || definitions.length === 0} onClick={() => { const definition = definitions[0]; if (definition) void openCreate(definition) }}>发起流程</Button></span></Tooltip>}</Space>} /><Tabs items={[{ key: 'tasks', label: `我的待办${tasks.length ? ` (${tasks.length})` : ''}`, children: <Panel><Table loading={loading} rowKey="id" dataSource={tasks} locale={{ emptyText: <Empty description="暂无待办" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '标题', dataIndex: 'title' }, { title: '节点', dataIndex: 'node_name' }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '超时阶段', dataIndex: 'escalation_stage' }, { title: '操作', render: (_: any, row: any) => <Button onClick={() => void openDetail(row.instance_id)}>查看</Button> }]} /></Panel> }, { key: 'created', label: '我发起的', children: <Panel extra={<Select placeholder={definitions.length ? '选择流程后发起' : '暂无可发起流程'} disabled={loading || definitions.length === 0} value={undefined} options={definitions.map(item => ({ value: item.id, label: item.name }))} onChange={id => { const item = definitions.find(definition => definition.id === id); if (item) void openCreate(item) }} />}><Table loading={loading} rowKey="id" dataSource={instances} locale={{ emptyText: <Empty description="暂无发起记录" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '单号', dataIndex: 'instance_no' }, { title: '标题', dataIndex: 'title' }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '操作', render: (_: any, row: any) => <Button onClick={() => void openDetail(row.id)}>查看</Button> }]} /></Panel> }, ...(canManage ? [{ key: 'admin', label: `管理员挂起${adminHolds.length ? ` (${adminHolds.length})` : ''}`, children: <Panel><Table loading={loading} rowKey="id" dataSource={adminHolds} locale={{ emptyText: <Empty description="暂无挂起流程" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '标题', dataIndex: 'title' }, { title: '节点', dataIndex: 'node_name' }, { title: '阶段', dataIndex: 'escalation_stage' }, { title: '操作', render: (_: any, row: any) => <Button type="primary" onClick={() => void openDetail(row.instance_id)}>处理</Button> }]} /></Panel> }] : [])]} />
+  return <div className="app-page min-w-0">
+    <PageHeader title="流程中心" actions={<Space wrap>
+      <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>刷新</Button>
+      {canCreate && <Button type="primary" icon={<PlusOutlined />} loading={opening} disabled={loading || Boolean(loadError) || definitions.length === 0} onClick={() => {
+        if (definitions.length === 1) void openCreate(definitions[0])
+        else if (definitions.length > 1) setChooserOpen(true)
+      }}>发起流程</Button>}
+    </Space>} />
+    {loadError && <Alert type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void load()}>重试</Button>} />}
+    {canCreate && !loading && !loadError && definitions.length === 0 && <Alert type="info" showIcon message="暂无可发起流程"
+      description={canConfigure ? undefined : '请联系管理员发布流程'}
+      action={canConfigure ? <Link to="/settings/workflow">前往流程配置</Link> : undefined} />}
+    <Modal title="选择流程" open={chooserOpen} footer={null} onCancel={() => !openingRef.current && setChooserOpen(false)}>
+      <div className="grid gap-2" aria-busy={opening}>
+        {definitions.map(definition => <Button key={definition.id} disabled={opening} className="!h-auto min-h-10 whitespace-normal" onClick={() => void openCreate(definition)}>{definition.name}</Button>)}
+      </div>
+    </Modal>
+    <Tabs items={[{ key: 'tasks', label: `我的待办${tasks.length ? ` (${tasks.length})` : ''}`, children: <Panel><Table loading={loading} rowKey="id" dataSource={tasks} locale={{ emptyText: <Empty description="暂无待办" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '标题', dataIndex: 'title' }, { title: '节点', dataIndex: 'node_name' }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '超时阶段', dataIndex: 'escalation_stage' }, { title: '操作', render: (_: any, row: any) => <Button onClick={() => void openDetail(row.instance_id)}>查看</Button> }]} /></Panel> }, { key: 'created', label: '我发起的', children: <Panel><Table loading={loading} rowKey="id" dataSource={instances} locale={{ emptyText: <Empty description="暂无发起记录" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '单号', dataIndex: 'instance_no' }, { title: '标题', dataIndex: 'title' }, { title: '状态', dataIndex: 'status', render: statusLabel }, { title: '操作', render: (_: any, row: any) => <Button onClick={() => void openDetail(row.id)}>查看</Button> }]} /></Panel> }, ...(canManage ? [{ key: 'admin', label: `管理员挂起${adminHolds.length ? ` (${adminHolds.length})` : ''}`, children: <Panel><Table loading={loading} rowKey="id" dataSource={adminHolds} locale={{ emptyText: <Empty description="暂无挂起流程" /> }} columns={[{ title: '流程', dataIndex: 'process_name' }, { title: '标题', dataIndex: 'title' }, { title: '节点', dataIndex: 'node_name' }, { title: '阶段', dataIndex: 'escalation_stage' }, { title: '操作', render: (_: any, row: any) => <Button type="primary" onClick={() => void openDetail(row.instance_id)}>处理</Button> }]} /></Panel> }] : [])]} />
     <Modal open={createOpen} title={selectedDefinition ? `发起：${selectedDefinition.name}` : '发起流程'} okText="提交" cancelText="取消" onOk={() => void create()} onCancel={() => setCreateOpen(false)}><Form form={form} layout="vertical"><Form.Item name="title" label="标题" rules={[{ required: true }]}><Input maxLength={200} /></Form.Item><Form.Item name="description" label="说明"><Input.TextArea rows={2} /></Form.Item>{selectedDefinition?.form_schema?.fields?.map((field: any) => renderFormField(field, members))}</Form></Modal>
     <Drawer open={Boolean(detail)} width="min(96vw, 760px)" title={detail ? `${detail.process_name} ${detail.instance_no}` : '流程详情'} onClose={() => setDetail(null)}>{detail && <div className="grid gap-4"><Descriptions bordered size="small" column={1}><Descriptions.Item label="标题">{detail.title}</Descriptions.Item><Descriptions.Item label="状态"><Tag>{statusLabel(detail.status)}</Tag></Descriptions.Item><Descriptions.Item label="当前节点">{detail.current_node_key || '—'}</Descriptions.Item></Descriptions>
       <Descriptions title="提交的表单" bordered size="small" column={1}>

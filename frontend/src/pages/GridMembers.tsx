@@ -322,7 +322,7 @@ export default function GridMembers() {
       render: (_, member) => `${member.position === '自购房'
         ? (member.area_name || '未分配片区')
         : (member.departments?.map(item => departmentOptionLabel(item, departmentPaths)).join('、')
-          || member.department?.name || '未分配部门')} · ${member.position || '未设置岗位'}`,
+          || member.department?.name || '未分配部门')}，${member.position || '未设置岗位'}`,
     },
     {
       title: '岗位',
@@ -399,7 +399,6 @@ export default function GridMembers() {
     <div className="app-page">
       <PageHeader
         title="人员管理"
-        description="查看人员所属部门、岗位和在岗状态；有权限的账号可以维护资料与出勤"
         actions={(
           <>
             {canViewAttendance && <Button
@@ -1292,10 +1291,10 @@ function MemberForm({
               value: account.id,
               label: `${account.display_name}（${account.username_masked}）${
                 account.is_current
-                  ? ' · 当前关联'
+                  ? '，当前关联'
                   : account.linked_member_id
-                    ? ` · 将与${account.linked_member_name}互换`
-                    : ' · 空闲账号'
+                    ? `，将与${account.linked_member_name}互换`
+                    : '，空闲账号'
               }`,
             }))}
           />
@@ -1425,7 +1424,7 @@ function LeaveModal({
   return (
     <Modal
       open
-      title={`${member.name} · 请假设置`}
+      title={`${member.name}，请假设置`}
       className="leave-settings-modal"
       maskClosable={!saving}
       onCancel={onClose}

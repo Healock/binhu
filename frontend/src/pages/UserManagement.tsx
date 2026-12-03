@@ -224,7 +224,7 @@ export default function UserManagement() {
     {
       title: '关联人员', width: 220, responsivePriority: 'standard',
       render: (_, user) => user.member
-        ? `${user.member.department_name || '未分配部门'} · ${user.member.name}（${user.member.position}）`
+        ? `${user.member.department_name || '未分配部门'}，${user.member.name}（${user.member.position}）`
         : <span className="text-amber-600">未关联</span>,
     },
     {
@@ -278,7 +278,6 @@ export default function UserManagement() {
     <div className="app-page">
       <PageHeader
         title="用户管理"
-        description="人员账号在人员管理中建立并保持一对一；这里仍可维护系统账号和自定义权限"
       />
       <ListToolbar
         filters={<Input allowClear prefix={<SearchOutlined />} value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索姓名、账号、部门或权限组" className="w-full md:w-80" />}
@@ -333,7 +332,7 @@ export default function UserManagement() {
               className="w-full"
               options={availableMembers.map(member => ({
                 value: member.id,
-                label: `${member.departments?.map(item => item.name).join('、') || member.department?.name || '未分配部门'} · ${member.name}（${member.position}）`,
+                label: `${member.departments?.map(item => item.name).join('、') || member.department?.name || '未分配部门'}，${member.name}（${member.position}）`,
               }))}
             />
             {editing?.member_id && (

@@ -17,7 +17,7 @@ export default function DesktopUpdateSettings() {
 
   if (!bridge) {
     return (
-      <Panel title="应用更新" description="桌面客户端会在启动时自动检查更新。">
+      <Panel title="应用更新">
         <Alert type="info" showIcon message="当前浏览器无需使用客户端更新功能。" />
       </Panel>
     )

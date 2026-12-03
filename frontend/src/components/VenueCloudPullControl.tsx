@@ -30,6 +30,6 @@ export default function VenueCloudPullControl({ onComplete }: { onComplete?: () 
       <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void pull()}>立即拉取云端队列</Button>
       <span className="text-sm text-[var(--app-text-secondary)]">只读取待处理饮酒报备并写入本地报备库；不会向云端写入业务结果。</span>
     </div>
-    {result && <Alert type={result.rejected || result.uncertain ? 'warning' : 'success'} showIcon message={`已入库 ${result.accepted} 条 · 拒绝 ${result.rejected} 条 · 待重试 ${result.retry_later} 条 · 待核对 ${result.uncertain} 条`} />}
+    {result && <Alert type={result.rejected || result.uncertain ? 'warning' : 'success'} showIcon message={`已入库 ${result.accepted} 条，拒绝 ${result.rejected} 条，待重试 ${result.retry_later} 条，待核对 ${result.uncertain} 条`} />}
   </div>
 }

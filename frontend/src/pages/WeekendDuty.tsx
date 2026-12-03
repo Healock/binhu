@@ -202,7 +202,7 @@ export default function WeekendDuty() {
       );
       const previewRows = preview.changes.slice(0, 12).map((change) => {
         const member = board.members.find((item) => item.id === change.member_id);
-        return `${member?.name || "人员"} · ${change.date}：${labels[change.before]} → ${labels[change.after]}`;
+        return `${member?.name || "人员"}，${change.date}：${labels[change.before]} → ${labels[change.after]}`;
       });
       setConfirmOpen(true);
       Modal.confirm({
@@ -266,7 +266,6 @@ export default function WeekendDuty() {
     <div className="attendance-page">
       <PageHeader
         title="人员周排班"
-        description="工作日默认上班；周末按备勤要求安排。请假记录优先显示，不会被排班覆盖。"
         actions={(
           <>
             <Button onClick={() => navigate("/grid-members")}>人员管理</Button>
@@ -347,7 +346,7 @@ export default function WeekendDuty() {
                 >
                   全选筛选结果（{visibleMembers.length}人）
                 </Checkbox>
-                <span>已选 {selected.size} 人 · {selectedDays.size} 天</span>
+                <span className="flex flex-wrap gap-x-3"><span>已选 {selected.size} 人</span><span>{selectedDays.size} 天</span></span>
                 {selected.size > 0 && (
                   <Button size="small" disabled={editingLocked} onClick={() => setSelected(new Set())}>清空人员</Button>
                 )}
@@ -389,7 +388,7 @@ export default function WeekendDuty() {
                       {dayDates.map((day, index) => (
                         <th key={index}>
                           <span>{dayNames[index]}</span>
-                          <small>{day.format("MM/DD")} · {index < 5 ? "默认上班" : "待安排"}</small>
+                          <small>{day.format("MM/DD")}，{index < 5 ? "默认上班" : "待安排"}</small>
                           <Checkbox
                             checked={selectedDays.has(index)}
                             disabled={editingLocked}
@@ -421,7 +420,7 @@ export default function WeekendDuty() {
                         /></td>
                         <td className="weekly-person-col">
                           <strong>{member.name}</strong>
-                          <span>{member.community} · {member.position}</span>
+                          <span>{member.community}，{member.position}</span>
                         </td>
                         {dayDates.map((day, index) => {
                           const original = member.week_days[index];
@@ -468,7 +467,7 @@ export default function WeekendDuty() {
       </Panel>
 
       <Modal
-        title={`套用整周模式 · 已选 ${selected.size} 人`}
+        title={`套用整周模式，已选 ${selected.size} 人`}
         open={patternOpen}
         onCancel={() => setPatternOpen(false)}
         onOk={applyPattern}

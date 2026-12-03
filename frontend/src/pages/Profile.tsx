@@ -54,11 +54,10 @@ export default function Profile() {
     <div className="app-page">
       <PageHeader
         title="个人中心"
-        description="查看当前账号资料和个人工作贡献"
       />
       <Panel
         title="我的工作贡献"
-        description="登录、浏览、查询、导出和任务分配等普通操作不会计入。"
+        help="登录、浏览、查询、导出和任务分配不计入工作贡献。"
         extra={(
           publicProfile && (
             <Select
@@ -88,7 +87,6 @@ export default function Profile() {
       <div>
         <Panel
           title="账号资料"
-          description="姓名用于平台显示，用户名只用于登录。"
         >
           <div className="profile-avatar-editor">
             <AuthenticatedAvatar

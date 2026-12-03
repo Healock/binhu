@@ -433,7 +433,7 @@ export default function AttendanceCalendar() {
     <div ref={root} className="attendance-page">
       <PageHeader
         title="出勤日历"
-        description="工作安排与请假区间；不代表实际打卡到岗。周一至周五默认上班。"
+        description="工作安排与请假，不代表实际打卡。"
         actions={
           <>
             {editable && (
@@ -631,9 +631,9 @@ export default function AttendanceCalendar() {
                           if (span) openSpan(span);
                         }}
                       >
-                        {names.get(d.member_id)} · {ATTENDANCE_LABELS[d.state]}
-                        {d.conflict ? " · 排班冲突" : ""}
-                        {d.overlapping ? " · 请假重叠" : ""}
+                        {names.get(d.member_id)}，{ATTENDANCE_LABELS[d.state]}
+                        {d.conflict ? "，排班冲突" : ""}
+                        {d.overlapping ? "，请假重叠" : ""}
                       </Button>
                     ))}
                 </section>
@@ -677,7 +677,7 @@ export default function AttendanceCalendar() {
                               drop(day);
                             }}
                           >
-                            {day === calendar?.business_today ? "今天 · " : ""}
+                            {day === calendar?.business_today ? "今天，" : ""}
                             {day.slice(5)}
                             {!expanded.includes(week) &&
                             calendar?.days.filter(
@@ -685,7 +685,7 @@ export default function AttendanceCalendar() {
                                 d.date === day &&
                                 memberOrder.indexOf(d.member_id) >= 8,
                             ).length
-                              ? ` · 还有 ${calendar.days.filter((d) => d.date === day && memberOrder.indexOf(d.member_id) >= 8).length} 项`
+                              ? `，还有 ${calendar.days.filter((d) => d.date === day && memberOrder.indexOf(d.member_id) >= 8).length} 项`
                               : ""}
                           </button>
                         );
@@ -776,7 +776,7 @@ export default function AttendanceCalendar() {
                               title={`${names.get(span.memberId)} ${span.start} 至 ${span.end}`}
                             >
                               {segment.continuesBefore ? "← " : ""}
-                              {names.get(span.memberId)} ·{" "}
+                              {names.get(span.memberId)}，
                               {ATTENDANCE_LABELS[span.state]}
                               {span.conflict ? " ⚠ 排班冲突" : ""}
                               {span.overlapping ? " ⚠ 请假重叠" : ""}
@@ -832,7 +832,7 @@ export default function AttendanceCalendar() {
                       aria-label="跨月目标日期"
                     >
                       <strong>
-                        {dragMonth.slice(0, 7)} · 放到目标日期后预览
+                        {dragMonth.slice(0, 7)}，放到目标日期后预览
                       </strong>
                       {Array.from(
                         { length: dayjs(dragMonth).daysInMonth() },
@@ -928,7 +928,7 @@ export default function AttendanceCalendar() {
       </Drawer>
       <Drawer
         open={Boolean(dayDetail)}
-        title={`${dayDetail} · 全部安排`}
+        title={`${dayDetail}，全部安排`}
         onClose={() => setDayDetail(null)}
       >
         <div className="attendance-content">
@@ -948,7 +948,7 @@ export default function AttendanceCalendar() {
                   if (span) openSpan(span);
                 }}
               >
-                {names.get(d.member_id)} · {ATTENDANCE_LABELS[d.state]}
+                {names.get(d.member_id)}，{ATTENDANCE_LABELS[d.state]}
               </Button>
             ))}
         </div>
@@ -988,10 +988,10 @@ export default function AttendanceCalendar() {
                     : "请假"}
                 </div>
                 <div>
-                  {item.start_date} 至 {item.end_date || "长期"} · 来源：
+                  {item.start_date} 至 {item.end_date || "长期"}，来源：
                   {item.source}
                   {item.workflow_ticket_id
-                    ? ` · 工单 #${item.workflow_ticket_id}`
+                    ? `，工单 #${item.workflow_ticket_id}`
                     : ""}
                 </div>
                 {item.reason && <div>原因：{item.reason}</div>}
@@ -1000,10 +1000,10 @@ export default function AttendanceCalendar() {
                 )}
                 {item.corrected_at && (
                   <div>
-                    账号 #{item.corrected_by} ·{" "}
+                    账号 #{item.corrected_by}，
                     {formatUTCTime(item.corrected_at, systemTimezone)}
                     {item.superseded_by
-                      ? ` · 后续记录 #${item.superseded_by}`
+                      ? `，后续记录 #${item.superseded_by}`
                       : ""}
                   </div>
                 )}
@@ -1200,7 +1200,7 @@ export default function AttendanceCalendar() {
                 )}
                 {pending.preview.changes?.map((d) => (
                   <div key={`${d.member_id}-${d.date}`}>
-                    {names.get(d.member_id) || `#${d.member_id}`} · {d.date}：
+                    {names.get(d.member_id) || `#${d.member_id}`}，{d.date}：
                     {ATTENDANCE_LABELS[
                       d.before as keyof typeof ATTENDANCE_LABELS
                     ] || d.before}{" "}
