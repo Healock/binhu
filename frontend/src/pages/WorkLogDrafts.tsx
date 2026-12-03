@@ -229,7 +229,6 @@ export default function WorkLogDrafts() {
 
       <Panel
         title="全部草稿"
-        description="可以按业务日期、创建人或当前编辑人查找"
       >
         <ListContent>
           <ListToolbar

@@ -70,7 +70,7 @@ export default function DesktopUpdateSettings() {
           : <ReloadOutlined />
 
   return (
-    <Panel title="应用更新" description="客户端会在每次启动时自动检查一次；你也可以在这里手动检查。">
+    <Panel title="应用更新" help="客户端每次启动时自动检查更新。">
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-4 py-3">
           <div>

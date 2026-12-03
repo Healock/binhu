@@ -201,7 +201,7 @@ test('问题数据核查说明外部修正原因并显示字段和错误值', ()
     'utf8',
   )
 
-  assert.match(pageSource, /到居住证系统更新正确内容/)
+  assert.match(pageSource, /到居住证系统修正问题字段，再导入最新数据/)
   assert.match(pageSource, /问题字段与错误值/)
   assert.match(pageSource, /为什么有问题/)
   assert.match(pageSource, /registry-issue-evidence__value/)

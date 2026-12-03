@@ -556,7 +556,7 @@ function PerformanceTab({
 
       <Panel
         title="后台任务占用"
-        description="占用量按运行中和排队任务估算，用于判断任务池压力，不等同于精确 CPU 归因"
+        help="占用量按运行中和排队的任务估算。"
         extra={<Button onClick={() => window.dispatchEvent(new Event('binhu:open-task-queue'))}>打开后台任务</Button>}
       >
         <div className="ops-background-summary">
@@ -580,7 +580,7 @@ function PerformanceTab({
         ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有活动后台任务" />}
       </Panel>
 
-      <Panel title="数据库与资源阻塞信号" description="连接池占满、MySQL 锁等待或应用线程阻塞会直接影响保存和分配速度">
+      <Panel title="数据库与资源阻塞信号">
         <div className="ops-performance-resource-grid">
           {data.database.pools.map(pool => (
             <Card key={pool.name} size="small">
@@ -1022,7 +1022,7 @@ function BackupsTab() {
 
       <Panel
         title="备份记录"
-        description="每份成功备份都经过 gzip 完整性和 SHA-256 校验"
+        help="成功备份均通过压缩文件完整性和 SHA-256 校验。"
         extra={(
           <Button type="primary" icon={<CloudDownloadOutlined />} onClick={create} loading={creating}>
             立即备份
@@ -1079,7 +1079,7 @@ function BackupsTab() {
       </Panel>
 
       {legacy.length > 0 && (
-        <Panel title="历史备份" description="上线本功能以前创建的文件，只展示，不自动清理或下载">
+        <Panel title="历史备份" help="历史文件仅供查看，平台不会自动清理。">
           <AppTable<any>
             rowKey="filename"
             dataSource={legacy}

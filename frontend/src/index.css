@@ -5368,6 +5368,7 @@ html[data-theme='dark'] ::selection {
 }
 
 .login-brand-panel__location {
+  word-spacing: 0.45em;
   margin-bottom: 22px;
   color: #6ed2ff;
   font-size: 12px;
@@ -5375,7 +5376,7 @@ html[data-theme='dark'] ::selection {
   letter-spacing: 0.32em;
 }
 
-.login-brand-panel__message h1 {
+.login-brand-panel__slogan {
   display: grid;
   gap: 8px;
   margin: 0;
@@ -5396,13 +5397,6 @@ html[data-theme='dark'] ::selection {
   color: rgb(150 218 255 / 0.82);
   font-size: 12px;
   letter-spacing: 0.22em;
-}
-
-.login-brand-panel__values i {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .login-form-panel {

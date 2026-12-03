@@ -10,15 +10,21 @@ export function HelpHint({ label, children }: { label: string; children: ReactNo
 
 interface PageHeaderProps {
   title: string
+  help?: ReactNode
   description?: string
   actions?: ReactNode
 }
 
-export function PageHeader({ title, description, actions }: PageHeaderProps) {
+export function PageHeader({ title, help, description, actions }: PageHeaderProps) {
   return (
     <header className="page-header">
       <div>
-        <h1 className="page-header__title">{title}</h1>
+        {help ? (
+          <div className="flex flex-wrap items-center gap-1">
+            <h1 className="page-header__title">{title}</h1>
+            <HelpHint label={`${title}说明`}>{help}</HelpHint>
+          </div>
+        ) : <h1 className="page-header__title">{title}</h1>}
         {description && <p className="page-header__description">{description}</p>}
       </div>
       {actions && <div className="page-header__actions">{actions}</div>}
