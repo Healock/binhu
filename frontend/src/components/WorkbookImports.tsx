@@ -12,9 +12,10 @@ import {
 } from '../api/client'
 import { Panel } from './ui'
 
-function WorkbookImport<Result>({ title, description, importFile, renderResult }: {
+function WorkbookImport<Result>({ title, description, requirement, importFile, renderResult }: {
   title: string
   description: string
+  requirement?: string
   importFile: (file: File) => Promise<Result>
   renderResult: (result: Result) => ReactNode
 }) {
@@ -42,7 +43,8 @@ function WorkbookImport<Result>({ title, description, importFile, renderResult }
     }
   }
 
-  return <Panel title={title} description={description}>
+  return <Panel title={title} help={description}>
+    {requirement && <p className="mb-3 text-sm text-[var(--app-text-secondary)]">{requirement}</p>}
     <div className="grid min-w-0 gap-3">
       <Upload
         accept=".xlsx"
@@ -98,11 +100,11 @@ function VisitImportFeedback({ result }: { result: VisitImportResult }) {
       showIcon
       type={result.status === 'failed' ? 'error' : result.status === 'partial' ? 'warning' : 'success'}
       message={result.message}
-      description={`批次 ${result.batch_id} · 新增 ${result.inserted_rows} · 更新 ${result.updated_rows} · 无变化 ${result.unchanged_rows} · 忽略 ${result.ignored_rows} · 错误 ${result.error_count} · 警告 ${result.warning_count}`}
+      description={`批次 ${result.batch_id}，新增 ${result.inserted_rows}，更新 ${result.updated_rows}，无变化 ${result.unchanged_rows}，忽略 ${result.ignored_rows}，错误 ${result.error_count}，警告 ${result.warning_count}`}
     />
     {issues.total > 0 && <div className="grid gap-2">
       <div>导入问题（{issues.total} 条）</div>
-      <ul className="list-disc ps-5">{issues.data.map(issue => <li key={issue.id}>第 {issue.row_number} 行 · {issue.message}</li>)}</ul>
+      <ul className="list-disc ps-5">{issues.data.map(issue => <li key={issue.id}>第 {issue.row_number} 行，{issue.message}</li>)}</ul>
       {issues.total > issues.page_size && <div className="flex flex-wrap items-center gap-2">
         <Button disabled={loading || issues.page <= 1} onClick={() => void loadPage(issues.page - 1)}>上一页</Button>
         <span>第 {issues.page} 页</span>
@@ -123,7 +125,8 @@ export function VisitWorkbookImports() {
     />
     <WorkbookImport
       title="星级评定"
-      description="星级评定须匹配已有走访。请先导入走访明细，再导入星级评定 XLSX。"
+      description="星级按已有走访记录匹配。"
+      requirement="请先导入对应的走访明细。"
       importFile={uploadStarRating}
       renderResult={result => <VisitImportFeedback key={result.batch_id} result={result} />}
     />
@@ -144,7 +147,7 @@ export function CodeSummaryWorkbookImport({ source }: { source: CodeSummarySourc
       showIcon
       type={result.status === 'warning' ? 'warning' : 'success'}
       message={result.unclassified_count ? `${title}已导入，部分地点待分类` : `${title}已导入`}
-      description={`批次 ${result.run_id} · ${result.start_date} 至 ${result.end_date}，共 ${result.days} 个有数据的日期 · 原始 ${result.raw_count} 条 · 去重后 ${result.valid_count} 条 · 重复 ${result.duplicate_count} 条${isPeace ? ` · 地点待分类 ${result.unclassified_count} 条` : ''}`}
+      description={`批次 ${result.run_id}，${result.start_date} 至 ${result.end_date}，共 ${result.days} 个有数据的日期，原始 ${result.raw_count} 条，去重后 ${result.valid_count} 条，重复 ${result.duplicate_count} 条${isPeace ? `，地点待分类 ${result.unclassified_count} 条` : ''}`}
     />}
   />
 }

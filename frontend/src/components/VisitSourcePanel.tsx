@@ -113,14 +113,14 @@ export default function VisitSourcePanel() {
     const item = current[kind]
     const label = kind === 'detail' ? '走访明细' : '星级评分'
     const source = item?.source_type === 'manual' ? '手动上传' : item ? '自动获取' : '暂无'
-    return `${label} · ${source}`
+    return `${label}，${source}`
   }).join('，')
-  const latestAttempts = Object.values(status).map(item => `${item.source_page} · ${item.status}`).join('，') || '暂无'
+  const latestAttempts = Object.values(status).map(item => `${item.source_page}，${item.status}`).join('，') || '暂无'
 
   return (
     <ExternalDataPanel
       title="自动获取走访与星级数据"
-      description="先只读获取并预览，确认后才替换当前业务日期数据；失败不会覆盖最近成功快照。"
+      help="读取失败会保留最近成功快照。"
       actions={<Button type="primary" loading={loading} onClick={() => void handlePreview()}>立即获取并预览</Button>}
       controls={<label><span>业务日期范围</span><RangePicker
         value={pickerValue}
@@ -138,7 +138,7 @@ export default function VisitSourcePanel() {
       progress={job && (job.status === 'queued' || job.status === 'running') ? {
         label: '后台预览任务',
         status: job.status === 'queued' ? '等待执行' : '执行中',
-        detail: `${job.message || job.phase}${job.total ? ` · ${job.current}/${job.total}` : ''}`,
+        detail: `${job.message || job.phase}${job.total ? `，${job.current}/${job.total}` : ''}`,
         percent: job.progress ?? 0,
       } : undefined}
     >

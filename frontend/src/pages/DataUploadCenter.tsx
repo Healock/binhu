@@ -26,8 +26,8 @@ export default function DataUploadCenter() {
   const canUseUploadCenter = canManagePoliceDispatch || canManageCertificates || canManageProperties || canManageAnalysis || canManageExternal || canManageTxDocs || canImportVisits
 
   return <div className="app-page min-w-0">
-    {activePanel !== 'registry' && <PageHeader title="数据上传中心" description="统一管理业务文件导入与外部只读数据读取" />}
-    {!canUseUploadCenter && <Alert type="info" showIcon message="当前账号没有上传权限" description="当前账号没有可用的数据上传权限。" />}
+    {activePanel !== 'registry' && <PageHeader title="数据上传中心" />}
+    {!canUseUploadCenter && <Alert type="info" showIcon message="当前账号没有上传权限" />}
     {activePanel !== 'registry' && activePanel !== 'analysis' && activePanel !== 'txdocs' && <Tabs activeKey={activeTab} onChange={tab => { const next = new URLSearchParams(searchParams); if (tab === 'files') next.delete('tab'); else next.set('tab', tab); next.delete('source'); setSearchParams(next, { replace: true }) }} items={[{ key: 'files', label: '上传文件' }, { key: 'external', label: '读取外部' }]} />}
 
     {activePanel === 'registry' && activeTab === 'files' && canManageCertificates && <div className="grid gap-3"><Button className="justify-self-start" onClick={() => setSearchParams({ tab: 'files' }, { replace: true })}>返回上传文件</Button><RegistryManagement importCenterMode /></div>}
@@ -37,7 +37,7 @@ export default function DataUploadCenter() {
       {canManageTxDocs ? <TxDocsMonitorSettings /> : <Alert type="info" showIcon message="请联系正式环境的超级管理员配置腾讯只读监控" />}
     </div>}
 
-    {activeTab === 'external' && activePanel !== 'txdocs' && <div className="grid gap-3"><Alert type="info" showIcon message="自动任务默认关闭" description="外部来源按来源独立管理；读取日期范围可在本次运行前单独选择。平安码地点未分类时仍会先汇总并提示，身份或时间异常会阻止提交。腾讯只读监控不进入业务写入链路。" /><ExternalAcquisitionWorkbench /></div>}
+    {activeTab === 'external' && activePanel !== 'txdocs' && <ExternalAcquisitionWorkbench />}
 
     {!activePanel && activeTab === 'files' && <div className="grid gap-4">
       <PoliceDispatchPanel enabled={canManagePoliceDispatch} />

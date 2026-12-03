@@ -89,8 +89,8 @@ test('离线模式两个批量查询面板和设置入口相互独立', () => {
   assert.match(pageSource, /离线模式设置/)
   assert.match(pageSource, /setActiveSection\('queries'\)/)
   assert.match(pageSource, /setActiveSection\('settings'\)/)
-  assert.match(pageSource, /此功能有独立的文件上传区/)
-  assert.match(pageSource, /不会与涉警人员地址查询共享文件或进度/)
+  assert.match(pageSource, /<BatchQueryPanel mode="status"/)
+  assert.match(pageSource, /<BatchQueryPanel mode="address"/)
 })
 
 test('名单读取失败按格式、表头和空数据分类提示', () => {

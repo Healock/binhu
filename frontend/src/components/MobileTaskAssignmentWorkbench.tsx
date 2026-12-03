@@ -467,8 +467,8 @@ export default function MobileTaskAssignmentWorkbench({
             message="本次分配结果明细"
             description={(
               <div className="grid gap-1 text-sm">
-                {outcome.failed.map(item => <div key={`failed-${item.row_key}`}>失败：{item.row_key} · {item.reason}</div>)}
-                {outcome.skipped.map(item => <div key={`skipped-${item.row_key}`}>跳过：{item.row_key} · {item.reason}</div>)}
+                {outcome.failed.map(item => <div key={`failed-${item.row_key}`}>失败：{item.row_key}，{item.reason}</div>)}
+                {outcome.skipped.map(item => <div key={`skipped-${item.row_key}`}>跳过：{item.row_key}，{item.reason}</div>)}
               </div>
             )}
           />
@@ -556,7 +556,7 @@ export default function MobileTaskAssignmentWorkbench({
 
         <footer className={`mobile-task-assignment-workbench__footer${selectedInCommunity.length ? '' : ' is-idle'}`}>
           {selectedInCommunity.length > 0 ? <>
-            <span>已选择 {selectedInCommunity.length} 条 · {community}</span>
+            <span>已选择 {selectedInCommunity.length} 条，{community}</span>
             <Button type="primary" size="large" onClick={() => setAssignOpen(true)}>分配核查人</Button>
           </> : <span>请选择可分配的任务</span>}
         </footer>
@@ -581,7 +581,7 @@ export default function MobileTaskAssignmentWorkbench({
           value={inspector}
           options={inspectorOptions.map(value => ({
             value,
-            label: `${value} · 已分配 ${inspectorCounts[community]?.[value] || 0} 条`,
+            label: `${value}，已分配 ${inspectorCounts[community]?.[value] || 0} 条`,
           }))}
           onChange={setInspector}
         />

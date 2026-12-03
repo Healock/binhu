@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Progress, Tag } from 'antd'
-import { Panel } from './ui'
+import { HelpHint, Panel } from './ui'
 
 export interface ExternalDataStat {
   label: string
@@ -17,7 +17,8 @@ interface ExternalDataProgressProps {
 
 interface ExternalDataPanelProps {
   title: string
-  description: string
+  description?: string
+  help?: ReactNode
   actions?: ReactNode
   controls?: ReactNode
   stats?: ExternalDataStat[]
@@ -27,12 +28,12 @@ interface ExternalDataPanelProps {
   className?: string
 }
 
-function PanelHeader({ title, description, actions }: Pick<ExternalDataPanelProps, 'title' | 'description' | 'actions'>) {
+function PanelHeader({ title, description, help, actions }: Pick<ExternalDataPanelProps, 'title' | 'description' | 'help' | 'actions'>) {
   return (
     <div className="external-data-panel__embedded-header">
       <div className="min-w-0">
-        <h2 className="app-card__title">{title}</h2>
-        <p className="app-card__description">{description}</p>
+        <div className="flex flex-wrap items-center gap-1"><h2 className="app-card__title">{title}</h2>{help && <HelpHint label={`${title}说明`}>{help}</HelpHint>}</div>
+        {description && <p className="app-card__description">{description}</p>}
       </div>
       {actions && <div className="external-data-panel__actions">{actions}</div>}
     </div>
@@ -70,6 +71,7 @@ export function ExternalDataProgress({ label, status, detail, percent }: Externa
 export default function ExternalDataPanel({
   title,
   description,
+  help,
   actions,
   controls,
   stats = [],
@@ -90,7 +92,7 @@ export default function ExternalDataPanel({
   if (embedded) {
     return (
       <section className={`external-data-panel external-data-panel--embedded ${className}`.trim()}>
-        <PanelHeader title={title} description={description} actions={actions} />
+        <PanelHeader title={title} description={description} help={help} actions={actions} />
         {body}
       </section>
     )
@@ -101,6 +103,7 @@ export default function ExternalDataPanel({
       className={`external-data-panel ${className}`.trim()}
       title={title}
       description={description}
+      help={help}
       extra={actions && <div className="external-data-panel__actions">{actions}</div>}
     >
       {body}

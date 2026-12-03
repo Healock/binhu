@@ -337,7 +337,6 @@ export default function Communities() {
     <div className="app-page">
       <PageHeader
         title="社区管理"
-        description="维护片区、社区名单、别名、社区民警和各社区的居住证完整登录账号"
       />
 
       <section className="app-card app-card--padded">

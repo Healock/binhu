@@ -173,7 +173,7 @@ function FlowTasks({ data }: { data: RoleDashboardData }) {
   const todayParams = { start: data.business_date, end: data.business_date, type: '总汇总表' }
   return (
     <>
-      <Panel title="我的任务" description="优先处理待核查和需复核任务">
+      <Panel title="我的任务">
         <SnapshotHint available={Boolean(flow.daily_snapshot_available)} />
         <MetricGrid>
           <DashboardCard label="我的待核查" value={personal.pending} tone="red" onClick={() => navigate('/tasks?scope=mine&status=pending')} />
@@ -187,7 +187,7 @@ function FlowTasks({ data }: { data: RoleDashboardData }) {
         </MetricGrid>
       </Panel>
 
-      <Panel title="五类业务待办" description="0 条业务自动沉底，点击直接进入对应任务列表">
+      <Panel title="五类业务待办">
         <div className="role-dashboard-business-list">
           {flow.businesses.map(item => (
             <button
@@ -198,7 +198,7 @@ function FlowTasks({ data }: { data: RoleDashboardData }) {
             >
               <span className="role-dashboard-business__name">{item.label}</span>
               <span className="role-dashboard-business__meta">
-                <strong>{item.pending}</strong> 待办 · {item.review} 需复核
+                <span>待办 <strong>{item.pending}</strong></span><span className="ms-2">需复核 {item.review}</span>
               </span>
               <RightOutlined />
             </button>
@@ -228,7 +228,7 @@ function OnlineOverview({ data }: { data: RoleDashboardData }) {
   const completedTasks = Number(week.completed_tasks || 0)
   const isComplete = totalTasks > 0 && completedTasks >= totalTasks
   return (
-    <Panel title="在线核查态势" description={`${overview.scope_label} · ${data.period.start_date} 至 ${data.period.end_date}`} extra={!mobile ? <Button type="link" onClick={() => navigate(buildUrl('/summary', { start: data.period.start_date, end: data.period.end_date, scope: 'responsibility' }))}>查看完整汇总</Button> : undefined}>
+    <Panel title="在线核查态势" description={`${overview.scope_label}，${data.period.start_date} 至 ${data.period.end_date}`} extra={!mobile ? <Button type="link" onClick={() => navigate(buildUrl('/summary', { start: data.period.start_date, end: data.period.end_date, scope: 'responsibility' }))}>查看完整汇总</Button> : undefined}>
       <MetricGrid>
         <DashboardCard label="任务总数" value={metric(week.total_tasks)} tone="blue" />
         <DashboardCard label="待完成" value={metric(week.pending_tasks)} tone="red" onClick={() => go('pending')} />
@@ -323,7 +323,7 @@ function DispatchOverview({ data }: { data: RoleDashboardData }) {
   const go = (status: string, category?: string) => navigate(buildUrl('/police-tasks', { batch: batch.id, status, category }))
   const reviewedPercent = batch.total_count ? Math.round(batch.reviewed_count / batch.total_count * 100) : 0
   return (
-    <Panel title="下发任务" description={`批次 #${batch.id} · ${batch.file_name}`} extra={<Button type="link" onClick={() => go('pending_review')}>进入共享队列</Button>}>
+    <Panel title="下发任务" description={`批次 #${batch.id}，${batch.file_name}`} extra={<Button type="link" onClick={() => go('pending_review')}>进入共享队列</Button>}>
       <div className="mb-4">
         <div className="mb-1 flex items-center justify-between text-sm"><span>审核进度</span><strong>{batch.reviewed_count}/{batch.total_count}</strong></div>
         <Progress percent={reviewedPercent} />

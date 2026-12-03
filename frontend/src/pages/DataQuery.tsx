@@ -697,7 +697,6 @@ export default function DataQuery() {
       {messageContext}
       <PageHeader
         title="在线数据查询"
-        description="当前数据由本地任务池提供，按岗位和社区权限安全编辑；归档数据保持只读"
         actions={(
           <Space wrap>
             <Tag color="blue">共 {total} 条</Tag>
@@ -1184,7 +1183,7 @@ export default function DataQuery() {
                       </Tag>
                     </div>
                     <div className="mt-1 text-xs text-[var(--app-text-tertiary)]">
-                      {formatUTCTime(item.created_at, systemTimezone)} · {changes.length} 个字段发生变化
+                      {formatUTCTime(item.created_at, systemTimezone)}，{changes.length} 个字段发生变化
                     </div>
                     <div className="mt-3 overflow-hidden rounded-lg border border-[var(--app-border)]">
                       {changes.length ? changes.map(change => (

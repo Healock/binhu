@@ -772,13 +772,11 @@ export default function WorkLog() {
       {contextHolder}
       <PageHeader
         title="文件生成"
-        description="一键生成工作每日明细 XLSX，或编制并导出工作日志 PDF"
       />
 
       <Panel
         className="mb-4"
         title="工作每日明细"
-        description="按人员名册、走访数据和日报快照直接生成，无需创建工作日志草稿"
       >
         <div className="flex flex-wrap items-end gap-4">
           <div>
@@ -932,7 +930,7 @@ export default function WorkLog() {
                 { value: 'monthly', label: '月报', enabled: false },
               ]).map(item => ({
                 value: item.value,
-                label: item.enabled ? item.label : `${item.label} · 等待模板`,
+                label: item.enabled ? item.label : `${item.label}，等待模板`,
                 disabled: !item.enabled,
               }))}
             />
@@ -1052,7 +1050,7 @@ export default function WorkLog() {
                 {schema?.document_title || '滨湖新城派出所社区警务工作日志'}
               </div>
               <div className="mt-2 text-sm text-slate-500">
-                防控治理岗 · {businessDate.format('YYYY 年 M 月 D 日')}
+                防控治理岗，{businessDate.format('YYYY 年 M 月 D 日')}
               </div>
             </div>
             <div className="mx-auto max-w-[1500px]">

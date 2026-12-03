@@ -25,7 +25,7 @@ test('拥堵提示提供可执行入口并区分409与5xx', () => {
 
   assert.match(page, /signal\.recommended_action/)
   assert.match(page, /onNavigate\(signal\.action_tab\)/)
-  assert.match(page, /409 并发冲突单独统计/)
+  assert.match(page, /并发冲突（409）单独统计/)
   assert.match(page, /binhu:open-task-queue/)
   assert.match(queue, /binhu:open-task-queue/)
 })

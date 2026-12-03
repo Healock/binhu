@@ -64,7 +64,7 @@ export default function AccountSecuritySettings() {
 
   return (
     <div className="account-security-settings">
-      <Panel title="账号与安全" description="管理当前账号的登录密码和已登录设备。">
+      <Panel title="账号与安全">
         <div className="account-security-settings__sections">
           <section className="account-security-settings__section">
             <div>
@@ -184,7 +184,7 @@ export default function AccountSecuritySettings() {
                         <Tag>{item.user_agent_family}</Tag>
                       </span>
                     )}
-                    description={`最近活动：${formatSessionTime(item.last_activity_at)} · 到期：${formatSessionTime(item.expires_at)}`}
+                    description={`最近活动：${formatSessionTime(item.last_activity_at)}，到期：${formatSessionTime(item.expires_at)}`}
                   />
                 </List.Item>
               )}
