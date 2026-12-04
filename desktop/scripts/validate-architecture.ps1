@@ -75,6 +75,23 @@ if ($tauriCsp -notmatch "img-src[^;]*\bblob:") {
     throw 'Tauri CSP must allow authenticated image object URLs.'
 }
 $repoRoot = (Resolve-Path (Join-Path $root '..')).Path
+$platformOrigin = $config.serverUrl.TrimEnd('/')
+$platformSocket = $platformOrigin -replace '^https:', 'wss:'
+if ($config.apiBaseUrl -cne "$platformOrigin/api") { throw 'Desktop API must use the same origin as serverUrl.' }
+foreach ($mode in @('desktop', 'android')) {
+    $modeEnv = Get-Content (Join-Path $repoRoot "frontend\.env.$mode")
+    $apiSetting = @($modeEnv | Where-Object { $_ -match '^VITE_API_BASE_URL=' })
+    if ($apiSetting.Count -ne 1 -or $apiSetting[0] -cne "VITE_API_BASE_URL=$($config.apiBaseUrl)") {
+        throw "$mode build must use the configured platform API URL."
+    }
+}
+$androidConfig = Get-Content (Join-Path $repoRoot 'mobile\apps\android-tauri\src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+foreach ($csp in @($tauriCsp, [string]$androidConfig.app.security.csp)) {
+    $connectSources = (($csp -split ';' | Where-Object { $_ -match '^\s*connect-src\s+' }) -join ' ').Trim() -split '\s+'
+    if ($platformOrigin -cnotin $connectSources -or $platformSocket -cnotin $connectSources) {
+        throw 'Both Tauri shells must allow HTTPS and WSS to the configured platform origin.'
+    }
+}
 $titleBar = Get-Content (Join-Path $repoRoot 'frontend\src\components\DesktopTitleBar.tsx') -Raw
 foreach ($control in @('window-minimize-button', 'window-maximize-button', 'window-close-button')) {
     if ($titleBar -notmatch $control) { throw "Desktop title bar is missing control: $control" }

@@ -43,6 +43,13 @@ Dev 沿用固定 worker 镜像时，运行时 dispatcher、业务桥、Outbox re
 
 需要持久化改变的代码、脚本、网关、Compose、配置合同或可重复运维流程才进入 PR。服务器写入、重启、迁移、清理和发布使用批准的部署/运维网关及本手册中的具体步骤，保留备份、回滚和审计证据。不要为了完成 PR 而直接写服务器，也不要把 PR/CI 通过、网关成功或服务器状态分别扩大解释为已部署或已完成业务验收。
 
+### 旧 FRP 网页入口退役
+
+- 正式网页和新客户端使用 `https://binhu.fun`。Staging 使用同域 `/staging/`：在该域名的 HTTPS 虚拟主机包含 `binhu-staging-prefixes.conf`，只解除 `/staging` 前缀的拦截，保留 Dev、Shadow 和其他环境别名的拦截。配置变更前备份原站点，`nginx -t` 通过后平滑重载；核对 `/api/app/bootstrap` 为 `production`、`/staging/api/app/bootstrap` 为 `staging`，并检查 Staging 内部账号接口在公网返回 404。原 FRP 虚拟主机可继续服务。
+- 生产的 `BINHU_PUBLIC_WEB_BASE_URL` 设为 `https://binhu.fun`，使用现有发布入口加载。共存期间若旧入口仍需要实时连接，临时保留其受信来源；关隧道后再移除。此配置不会更新印刷二维码或已转发链接；重新生成并换发仍在使用的场所码、饮酒报备码和自定义表单码，不需要轮换表单令牌。Staging 探活和发布配置迁移时，只核对变量是否已有及新 URL 的环境身份，不回显原 Secret。
+- 客户端验证包括现有版本升级、Win7/Win10 及 Android 的登录与实时连接；更新源、包标识和签名策略沿用现制。自新版可获取、Staging 迁完、旧二维码换发且兼容流量观测可用时起，连续观察 14 天。只留按日、固定路由类别和响应状态的计数，不输出原路径、令牌、账号、IP 或正文。页面 200 或没有日志不能单独证明旧码已无人使用；须同时核对换发和客户端升级记录。
+- 各项证据齐备后仅停同一个 `48726` 网页隧道，保留配置和 SSH 隧道。停后复测生产、Staging、安装包登录和 SSH；有遗漏就恢复 `48726`。这项工作不需要新增运维入口或清理业务数据。
+
 ### 场所登记照片存储
 
 场所登记照片由 `VENUE_PHOTO_DIR` 指向后端文件目录。Production Compose 必须将 `/data/binhu/venue-photos` 绑定挂载到后端容器 `/venue-photos`，并显式设置 `VENUE_PHOTO_DIR=/venue-photos`；部署后核对宿主机源目录、容器挂载和后端目录中的文件数量/哈希。

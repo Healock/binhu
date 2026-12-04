@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "appName": "滨湖智慧平台",
-  "appVersion": "0.33.2",
-  "serverUrl": "https://www.h332a0a4b.nyat.app:48726",
-  "apiBaseUrl": "https://www.h332a0a4b.nyat.app:48726/api",
+  "appVersion": "0.33.3",
+  "serverUrl": "https://binhu.fun",
+  "apiBaseUrl": "https://binhu.fun/api",
   "initialRoute": "/login",
   "targets": {
     "win7": {
