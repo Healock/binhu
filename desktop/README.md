@@ -14,7 +14,7 @@ authentication, business data and update files.
 
 Both clients use a frameless `1024x640` minimum window, local `/login` and
 `/offline` routes, and the same credentialed API at
-`https://www.h332a0a4b.nyat.app:48726/api`. No remote frontend, `file://` URL,
+`https://binhu.fun/api`. No remote frontend, `file://` URL,
 iframe, browser extension or local HTTP gateway is used.
 
 The login page has no manual Staging switch. A complete username ending in
