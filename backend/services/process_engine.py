@@ -35,6 +35,19 @@ class ProcessValidationError(ValueError):
     """流程定义或表单输入不符合 B1 契约。"""
 
 
+def effective_process_form_schema(process_code: str, schema: dict[str, Any]) -> dict[str, Any]:
+    # Existing published drinking-report forms predate the field constraint.
+    fields = schema.get("fields")
+    if process_code != "drinking_report" or not isinstance(fields, list):
+        return schema
+    return {**schema, "fields": [
+        {**field, "digits_only": True}
+        if isinstance(field, dict) and field.get("key") == "family_phone" and field.get("type") == "text"
+        else field
+        for field in fields
+    ]}
+
+
 def parse_json(value: Any, default: Any) -> Any:
     if isinstance(value, type(default)):
         return value
@@ -70,6 +83,8 @@ def validate_form_schema(schema: Any) -> dict[str, Any]:
                 options = raw.get("options")
                 if not isinstance(options, list) or not options or any(not str(item).strip() for item in options):
                     raise ProcessValidationError(f"下拉字段 {key} 必须配置非空 options")
+            if "digits_only" in raw and (field_type != "text" or not isinstance(raw["digits_only"], bool)):
+                raise ProcessValidationError(f"{key} 的 digits_only 只能在单行文字字段中设为布尔值")
             for limit_name in ("max_length", "max_items"):
                 if raw.get(limit_name) is not None and (
                     not isinstance(raw[limit_name], int) or raw[limit_name] < 1
@@ -113,6 +128,8 @@ def validate_form_data(schema: dict[str, Any], data: Any) -> dict[str, Any]:
                 continue
             if field_type in {"text", "textarea", "date", "datetime", "select"} and not isinstance(value, str):
                 raise ProcessValidationError(f"字段 {field.get('label') or key} 类型错误")
+            if field.get("digits_only") and not (value.isascii() and value.isdecimal()):
+                raise ProcessValidationError(f"{field.get('label') or key}只能填写数字（0-9）")
             if field_type == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
                 raise ProcessValidationError(f"字段 {field.get('label') or key} 必须是数字")
             if field_type == "select" and value not in field.get("options", []):
@@ -625,14 +642,14 @@ class ProcessEngine:
 
     async def _process_form_schema(self, process_id: int) -> dict[str, Any]:
         await self.cur.execute(
-            "SELECT definition.form_definition_id,form_definition.current_version_id,form_version.schema_json "
+            "SELECT definition.form_definition_id,form_definition.current_version_id,form_version.schema_json,definition.code "
             "FROM process_definitions definition LEFT JOIN form_definitions form_definition "
             "ON form_definition.id=definition.form_definition_id LEFT JOIN form_versions form_version "
             "ON form_version.id=form_definition.current_version_id WHERE definition.id=%s",
             (process_id,),
         )
         row = await self.cur.fetchone()
-        return parse_json(row[2], {}) if row and row[0] and row[2] else {}
+        return effective_process_form_schema(row[3], parse_json(row[2], {})) if row and row[0] and row[2] else {}
 
     async def default_form_data(self, process_version_id: int, requester_user_id: int) -> dict[str, Any]:
         process_id, _ = await self._version(process_version_id)
