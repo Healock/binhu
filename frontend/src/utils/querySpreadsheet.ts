@@ -1,4 +1,4 @@
-import { CellValueType, type ICellData } from '@univerjs/core'
+import { BooleanNumber, BorderStyleTypes, CellValueType, WrapStrategy, type ICellData, type IStyleData, type IWorksheetData } from '@univerjs/core'
 import type { QueryDataRow, QueryDependentOptions } from '../api/client.ts'
 import {
   canEditQueryCell,
@@ -251,8 +251,7 @@ export function fitQuerySheetColumnWidth(column: string, measuredWidth: number):
 
 /**
  * 根据当前工作表真实值计算安全列宽。Univer 0.25.x 的 autoResizeColumns 在
- * 工作簿刚创建时会访问尚未初始化的撤销栈，因此这里只做纯计算，再由既有的
- * setColumnWidth 写入宽度。
+ * 工作簿刚创建时会访问尚未初始化的撤销栈，因此在工作表快照中预先写入宽度。
  */
 export function resolveQuerySheetColumnWidth(column: string, values: unknown[]): number {
   const measuredWidth = values.reduce(
@@ -307,6 +306,84 @@ export function queryInspectorMismatch(
   const inspector = String(row[context.inspector_column] || '').trim()
   if (!inspector) return false
   return !queryInspectorOptions(context, row).includes(inspector)
+}
+
+type QuerySheetBackground = Exclude<keyof QuerySheetPalette, 'border' | 'text'>
+
+export function querySheetRowBackgrounds(
+  source: 'online' | 'archive',
+  row: QuerySheetRow,
+  columns: string[],
+  canAdd: boolean,
+  dependentOptions?: QueryDependentOptions,
+): QuerySheetBackground[] {
+  const rowBackground = row.kind === 'data' && row.data.__conflict ? 'conflict'
+    : row.kind === 'data' && row.data.__pending ? 'pending'
+      : 'background'
+  const inspectorMismatch = queryInspectorMismatch(dependentOptions, row.data)
+  return columns.map(column => {
+    if (column === dependentOptions?.inspector_column && inspectorMismatch) return 'warning'
+    return canEditQuerySheetCell(source, row, column, canAdd) ? 'editable' : rowBackground
+  })
+}
+
+export function buildQuerySheetSnapshot(
+  source: 'online' | 'archive',
+  rows: QuerySheetRow[],
+  columns: string[],
+  canAdd: boolean,
+  dependentOptions?: QueryDependentOptions,
+): {
+  styles: Record<string, IStyleData>
+  sheet: Pick<IWorksheetData, 'cellData' | 'columnData' | 'rowData' | 'defaultRowHeight' | 'freeze'>
+} {
+  const palette = querySheetPalette(false)
+  const border = { s: BorderStyleTypes.THIN, cl: { rgb: palette.border } }
+  const styles: Record<string, IStyleData> = {}
+  const backgrounds = ['background', 'header', 'conflict', 'pending', 'editable', 'warning'] as const
+  for (const background of backgrounds) {
+    const style: IStyleData = {
+      bg: { rgb: palette[background] },
+      cl: { rgb: palette.text },
+      tb: WrapStrategy.WRAP,
+      bd: { t: border, r: border, b: border, l: border },
+    }
+    if (background === 'header') style.bl = BooleanNumber.TRUE
+    styles[background] = style
+    styles[`${background}-text`] = { ...style, n: QUERY_SHEET_TEXT_STYLE.n }
+  }
+
+  // Load shared styles with the data, without dispatching a formatting command for each range.
+  const cellData: IWorksheetData['cellData'] = { 0: {} }
+  const columnData: IWorksheetData['columnData'] = {}
+  const exactTextColumns = columns.map(isQuerySheetExactTextColumn)
+  columns.forEach((column, index) => {
+    cellData[0][index] = { v: column, t: CellValueType.STRING, s: exactTextColumns[index] ? 'header-text' : 'header' }
+    columnData[index] = { w: resolveQuerySheetColumnWidth(column, rows.map(row => row.data[column])) }
+  })
+  rows.forEach((row, rowIndex) => {
+    const rowData: Record<number, ICellData> = {}
+    const rowBackgrounds = querySheetRowBackgrounds(source, row, columns, canAdd, dependentOptions)
+    columns.forEach((column, index) => {
+      const background = rowBackgrounds[index]
+      rowData[index] = {
+        v: stringifyCell(row.data[column]),
+        t: CellValueType.STRING,
+        s: exactTextColumns[index] ? `${background}-text` : background,
+      }
+    })
+    cellData[rowIndex + 1] = rowData
+  })
+  return {
+    styles,
+    sheet: {
+      cellData,
+      columnData,
+      rowData: { 0: { h: 36 } },
+      defaultRowHeight: 32,
+      freeze: { startRow: 1, startColumn: 0, xSplit: 0, ySplit: 1 },
+    },
+  }
 }
 
 function hasColorFilter(criteria: QuerySheetFilterCriteria): boolean {

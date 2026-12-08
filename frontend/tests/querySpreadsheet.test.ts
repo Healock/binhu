@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { BorderStyleTypes, CellValueType } from '@univerjs/core'
+import { BooleanNumber, BorderStyleTypes, CellValueType, Univer, UniverInstanceType, WrapStrategy } from '@univerjs/core'
 import {
   applyQuerySheetValues,
   buildQuerySheetRequestFilters,
   buildQuerySheetRows,
+  buildQuerySheetSnapshot,
   canEditQuerySheetCell,
   createQuerySheetClipboardSnapshot,
   fitQuerySheetColumnWidth,
@@ -33,6 +34,46 @@ import {
 } from '../src/utils/querySpreadsheet.ts'
 
 const pasteColumns = ['社区', '姓名', '身份证号']
+
+test('工作簿快照保留文本、状态样式、网格和冻结表头', () => {
+  const columns = ['社区', '核查人', '身份证号']
+  const rows = buildQuerySheetRows([
+    { 社区: '甲', 核查人: '已调离', 身份证号: '000000000000000001', __row_key: 'a', __conflict: true, __pending: true },
+    { 社区: '甲', 核查人: '在岗', 身份证号: '000000000000000002', __row_key: 'b', __pending: true },
+    { 社区: '甲', 核查人: '在岗', 身份证号: '000000000000000003', __row_key: 'c', __source_id: 3, __editable_fields: ['核查人'] },
+    { 社区: '甲', 核查人: '已调离', 身份证号: '', __row_key: 'd', __source_id: 4, __editable_fields: ['核查人'] },
+  ], [], columns, false, index => `fixture-${index}`, 0)
+  const { styles, sheet } = buildQuerySheetSnapshot('online', rows, columns, false, {
+    community_column: '社区',
+    inspector_column: '核查人',
+    community_aliases: { 甲: '甲' },
+    inspectors_by_community: { 甲: ['在岗'] },
+    fallback_inspectors: [],
+  })
+  const palette = querySheetPalette(false)
+  const univer = new Univer()
+  const workbook = univer.createUnit(UniverInstanceType.UNIVER_SHEET, { styles, sheetOrder: ['query'], sheets: { query: { id: 'query', ...sheet } } })
+  const worksheet = workbook.getSheetBySheetId('query')!
+  const header = worksheet.getCell(0, 0)!
+  const identity = worksheet.getCell(1, 2)!
+  const cellStyle = (row: number, column: number) => workbook.getStyles().getStyleByCell(worksheet.getCell(row, column))
+  assert.equal(header.v, '社区')
+  assert.equal(cellStyle(0, 0)?.bl, BooleanNumber.TRUE)
+  assert.equal(identity.v, '000000000000000001')
+  assert.equal(identity.t, CellValueType.STRING)
+  assert.equal(cellStyle(1, 2)?.n?.pattern, '@')
+  assert.equal(cellStyle(1, 2)?.tb, WrapStrategy.WRAP)
+  assert.equal(cellStyle(1, 2)?.bd?.b?.s, BorderStyleTypes.THIN)
+  assert.equal(cellStyle(1, 2)?.bg?.rgb, palette.conflict)
+  assert.equal(cellStyle(2, 2)?.bg?.rgb, palette.pending)
+  assert.equal(cellStyle(1, 1)?.bg?.rgb, palette.warning)
+  assert.equal(cellStyle(3, 1)?.bg?.rgb, palette.editable)
+  assert.equal(cellStyle(4, 1)?.bg?.rgb, palette.warning)
+  assert.equal(worksheet.getConfig().freeze.ySplit, 1)
+  assert.equal(worksheet.getConfig().defaultRowHeight, 32)
+  assert.equal(worksheet.getConfig().rowData[0].h, 36)
+  univer.dispose()
+})
 
 test('整行选区按工作表顺序返回行号并识别整行', () => {
   const rows = buildQuerySheetRows([], [
@@ -206,12 +247,11 @@ test('查询工作表用文本格式保存身份证和电话，编辑时不显�
   assert.equal(isQuerySheetExactTextColumn('联系方式'), true)
 })
 
-test('查询工作表在初始化、追加和粘贴后都显式重设文本数字格式', () => {
+test('查询工作表在追加和粘贴后显式重设文本数字格式', () => {
   const componentSource = readFileSync(
     new URL('../src/components/QuerySpreadsheet.tsx', import.meta.url),
     'utf8',
   )
-  assert.match(componentSource, /applyExactTextFormats\(0, initialValues\.length\)/)
   assert.match(componentSource, /applyExactTextFormats\(previousLength \+ 1, added\)/)
   assert.match(componentSource, /applyExactTextFormats\(/)
   assert.match(componentSource, /setNumberFormat\(QUERY_SHEET_TEXT_FORMAT\)/)
