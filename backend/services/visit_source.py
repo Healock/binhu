@@ -324,6 +324,7 @@ async def preview_diff(
     rows: list[dict[str, Any]],
     timezone_name: str,
     projected_detail_rows: list[dict[str, Any]] | None = None,
+    replace_range: bool = True,
 ) -> dict[str, int]:
     """Calculate a read-only diff using the same parser and matching rules."""
     import asyncio
@@ -452,7 +453,7 @@ async def preview_diff(
             updated += 1
     matched_ids = {match.visit.id for match in matches}
     deleted = 0
-    if parsed.start_date and parsed.end_date:
+    if replace_range and parsed.start_date and parsed.end_date and not (parsed.invalid_rows or unmatched or ambiguous):
         async with conn.cursor() as cur:
             await cur.execute(
                 "SELECT id FROM t_visit_details WHERE `星级采集日期` BETWEEN %s AND %s",
@@ -466,6 +467,7 @@ async def preview_diff(
         "deleted": deleted,
         "unmatched": unmatched,
         "ambiguous": ambiguous,
+        "invalid": parsed.invalid_rows,
     }
 
 
@@ -527,8 +529,6 @@ async def commit_rows(
             )
         else:
             parsed = await asyncio.to_thread(parse_star_rating_workbook, content, timezone_name)
-            if any(issue.severity == "error" for issue in parsed.issues):
-                raise VisitWorkbookError("来源快照存在无效星级记录，已阻止替换当前数据")
             result = await import_star_rating_workbook(
                 conn,
                 batch_id=batch_id,

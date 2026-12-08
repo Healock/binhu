@@ -93,6 +93,10 @@ class ParsedStarRatingWorkbook:
     start_date: date | None
     end_date: date | None
 
+    @property
+    def invalid_rows(self) -> int:
+        return sum(issue.severity == "error" for issue in self.issues)
+
 
 @dataclass
 class VisitCandidate:
@@ -578,10 +582,7 @@ async def import_star_rating_workbook(
         issues.extend(match_issues)
         ignored_rows += unmatched_rows + ambiguous_rows
 
-        if replace_range and (unmatched_rows or ambiguous_rows):
-            raise VisitWorkbookError(
-                "星级预览存在未匹配或歧义记录，已阻止替换当前快照"
-            )
+        preserve_existing = bool(parsed.invalid_rows or unmatched_rows or ambiguous_rows)
 
         if parsed.start_date and parsed.end_date:
             async with conn.cursor() as cur:
@@ -637,7 +638,7 @@ async def import_star_rating_workbook(
                 )
             )
 
-        if replace_range and parsed.start_date and parsed.end_date:
+        if replace_range and not preserve_existing and parsed.start_date and parsed.end_date:
             matched_ids = {match.visit.id for match in matches}
             async with conn.cursor() as cur:
                 await cur.execute(
@@ -787,7 +788,7 @@ async def import_star_rating_workbook(
         "error_count": error_count,
         "warning_count": warning_count,
         "message": (
-            "星级评定导入完成，部分记录未能关联"
+            "部分星级记录未导入，请查看导入问题清单"
             if status == "partial"
             else "星级评定已关联到走访记录"
         ),

@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from openpyxl import Workbook
 
@@ -13,6 +14,7 @@ from services.star_rating_import import (
     import_star_rating_workbook,
     parse_star_rating_workbook,
 )
+from services.visit_source import commit_rows, preview_diff
 
 
 def rating_row(
@@ -227,6 +229,8 @@ class StarImportCursor:
             "SELECT MIN(`星级采集日期`), MAX(`星级采集日期`)"
         ):
             self.rows = [(None, None)]
+        elif normalized.startswith("SELECT id FROM t_visit_details WHERE `星级采集日期`"):
+            self.rows = [(72,)]
         else:
             self.rows = []
 
@@ -270,6 +274,51 @@ class StarImportConnection:
 
 
 class StarRatingImportFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_source_snapshot_imports_safe_matches_without_clearing_on_row_issues(self):
+        valid = rating_row(address="测试地址一号")
+        ambiguous = rating_row(address="测试地址二号")
+        invalid = rating_row(address="测试地址三号", star_level="格式错误")
+        parsed = parse_star_rating_workbook(workbook_bytes([valid, ambiguous]), "Asia/Shanghai")
+        first, second = parsed.rows
+        candidates = [
+            (identifier, row.address_key, row.collected_at, *([None] * 11), "长板")
+            for identifier, row in ((31, first), (32, second), (33, second))
+        ]
+        for rejected, issue, invalid_count in (
+            (invalid, "invalid_star_rating_row", 1),
+            (ambiguous, "star_rating_visit_ambiguous", 0),
+            (rating_row(address="测试地址四号"), "star_rating_visit_not_found", 0),
+        ):
+            with self.subTest(issue=issue):
+                conn = StarImportConnection(candidates)
+                rows = [dict(zip(STAR_RATING_HEADERS, row)) for row in (valid, rejected)]
+                preview = await preview_diff(conn, kind="rating", rows=rows, timezone_name="Asia/Shanghai")
+                self.assertEqual((preview["inserted"], preview["deleted"], preview["invalid"]), (1, 0, invalid_count))
+
+                with (
+                    patch("services.visit_import.create_import_batch", new=AsyncMock(return_value=9)),
+                    patch("services.business_time.get_business_timezone_name", new=AsyncMock(return_value="Asia/Shanghai")),
+                ):
+                    result = await commit_rows(conn, kind="rating", rows=rows, start_date=first.collected_date, user_id=7)
+
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual([row[-1] for row in conn.visit_updates], [31])
+                self.assertEqual([(row[2], row[3]) for row in conn.issue_inserts], [(issue, 3)])
+                self.assertFalse(any("`星级`=NULL" in sql for sql, _ in conn.executed))
+                self.assertTrue(conn.committed)
+
+    async def test_complete_snapshot_replaces_unlisted_ratings_when_requested(self):
+        row = rating_row(address="测试地址一号")
+        parsed = parse_star_rating_workbook(workbook_bytes([row]), "Asia/Shanghai")
+        rating = parsed.rows[0]
+        candidates = [(31, rating.address_key, rating.collected_at, *([None] * 11), "长板")]
+        for replace_range in (False, True):
+            with self.subTest(replace_range=replace_range):
+                conn = StarImportConnection(candidates)
+                result = await import_star_rating_workbook(conn, batch_id=9, parsed=parsed, replace_range=replace_range)
+                self.assertEqual(result["status"], "success")
+                self.assertEqual([args for sql, args in conn.executed if "`星级`=NULL" in sql], [[72]] if replace_range else [])
+
     async def test_match_updates_existing_visit_without_inserting_business_row(self):
         parsed = parse_star_rating_workbook(
             workbook_bytes([rating_row()]),
