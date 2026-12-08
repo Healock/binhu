@@ -117,7 +117,7 @@ export default function Layout() {
   }, [layout.isCompact])
 
   useEffect(() => {
-    const baseTitle = '滨湖智慧平台'
+    const baseTitle = '智慧平台'
     document.title = isShadow ? `${baseTitle}，${environmentLabel}` : baseTitle
     return () => { document.title = baseTitle }
   }, [isShadow, environmentLabel])
@@ -168,7 +168,7 @@ export default function Layout() {
           }}
         >
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-700 text-sm font-semibold text-white">滨</span>
-          <span className="mobile-app-header__brand-title font-semibold text-slate-800">滨湖智慧平台</span>
+          <span className="mobile-app-header__brand-title font-semibold text-slate-800">智慧平台</span>
         </button>
         {mobile && user && (
           <div className="mobile-app-header__actions">
@@ -256,7 +256,7 @@ export default function Layout() {
             滨
           </span>
           <div className="app-sidebar__identity min-w-0">
-            <div className="truncate text-sm font-semibold text-slate-900">滨湖智慧平台</div>
+            <div className="truncate text-sm font-semibold text-slate-900">智慧平台</div>
             <div className="text-xs text-slate-500">v{clientVersion}</div>
             {isShadow && <div className="text-[10px] font-semibold text-orange-700">{environmentLabel}</div>}
           </div>

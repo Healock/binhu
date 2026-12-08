@@ -14,7 +14,7 @@
   #error SetupIcon must point to the application icon.
 #endif
 
-#define AppName "滨湖智慧平台"
+#define AppName "智慧平台"
 #define AppPublisher "滨湖新城派出所"
 #define AppId "{{9274429F-0654-4EA0-BD21-09ED2F5FE937}"
 #define RequiredVxKexVersion "1.2.1.2229"
@@ -64,6 +64,8 @@ begin
   begin
     DeleteFile(ExpandConstant('{userdesktop}\BinhuDesktop.lnk'));
     DeleteFile(ExpandConstant('{userappdata}\Microsoft\Windows\Start Menu\Programs\BinhuDesktop.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\滨湖智慧平台.lnk'));
+    DeleteFile(ExpandConstant('{userappdata}\Microsoft\Windows\Start Menu\Programs\滨湖智慧平台.lnk'));
   end;
 end;
 

@@ -10,7 +10,7 @@ namespace {
 
 constexpr wchar_t kAfterUpdateArgument[] = L"--binhu-after-update";
 constexpr DWORD kUpdaterExitTimeoutMs = 30 * 1000;
-constexpr wchar_t kProductName[] = L"滨湖智慧平台";
+constexpr wchar_t kProductName[] = L"智慧平台";
 
 std::wstring quote(const std::wstring& value) {
     return L"\"" + value + L"\"";
@@ -73,8 +73,14 @@ void ensure_shortcuts(const std::wstring& launcher_path,
         const bool programs_written = write_shortcut(
             programs + L"\\" + kProductName + L".lnk", launcher_path, working_directory);
 
-        if (desktop_written) DeleteFileW((desktop + L"\\BinhuDesktop.lnk").c_str());
-        if (programs_written) DeleteFileW((programs + L"\\BinhuDesktop.lnk").c_str());
+        if (desktop_written) {
+            DeleteFileW((desktop + L"\\BinhuDesktop.lnk").c_str());
+            DeleteFileW((desktop + L"\\滨湖智慧平台.lnk").c_str());
+        }
+        if (programs_written) {
+            DeleteFileW((programs + L"\\BinhuDesktop.lnk").c_str());
+            DeleteFileW((programs + L"\\滨湖智慧平台.lnk").c_str());
+        }
     }
 
     CoUninitialize();
@@ -151,7 +157,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return 12;
     }
     if (GetFileAttributesW(electron.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        show_error(L"客户端运行时不完整。请重新安装滨湖智慧平台。");
+        show_error(L"客户端运行时不完整。请重新安装智慧平台。");
         return 13;
     }
 

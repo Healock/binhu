@@ -10,7 +10,7 @@ function removeBrandedShortcuts() {
     path.join(profile, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
   ]
   for (const location of locations) {
-    for (const name of ['滨湖智慧平台.lnk', 'BinhuDesktop.lnk']) {
+    for (const name of ['智慧平台.lnk', '滨湖智慧平台.lnk', 'BinhuDesktop.lnk']) {
       try { fs.unlinkSync(path.join(location, name)) } catch (_error) {}
     }
   }

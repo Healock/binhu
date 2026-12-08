@@ -14,7 +14,7 @@
   #error SetupIcon must point to the application icon.
 #endif
 
-#define AppName "滨湖智慧平台"
+#define AppName "智慧平台"
 #define AppPublisher "滨湖新城派出所"
 #define AppId "{{4C5FC2A4-1A0D-4C79-9FA1-6DF2C8C53B23}"
 #define WebView2AppGuid "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -61,6 +61,8 @@ begin
   begin
     DeleteFile(ExpandConstant('{userdesktop}\BinhuDesktop.lnk'));
     DeleteFile(ExpandConstant('{userappdata}\Microsoft\Windows\Start Menu\Programs\BinhuDesktop.lnk'));
+    DeleteFile(ExpandConstant('{userdesktop}\滨湖智慧平台.lnk'));
+    DeleteFile(ExpandConstant('{userappdata}\Microsoft\Windows\Start Menu\Programs\滨湖智慧平台.lnk'));
   end;
 end;
 

@@ -5341,26 +5341,6 @@ html[data-theme='dark'] ::selection {
   opacity: 0.55;
 }
 
-.login-brand-panel__agency {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: rgb(224 241 255 / 0.78);
-  font-size: 13px;
-  letter-spacing: 0.08em;
-}
-
-.login-brand-panel__agency-mark {
-  display: grid;
-  width: 31px;
-  height: 31px;
-  place-items: center;
-  border: 1px solid rgb(180 224 255 / 0.38);
-  border-radius: 6px;
-  color: #d9f1ff;
-  font-size: 13px;
-}
-
 .login-brand-panel__message {
   position: absolute;
   top: 25%;

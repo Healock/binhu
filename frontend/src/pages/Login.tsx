@@ -109,11 +109,6 @@ export default function Login() {
       >
         <img className="login-brand-panel__city" src={loginSilkCity} alt="" aria-hidden="true" />
 
-        <div className="login-brand-panel__agency">
-          <span className="login-brand-panel__agency-mark" aria-hidden="true">吴</span>
-          <span>吴江公安</span>
-        </div>
-
         <div className="login-brand-panel__message">
           <div className="login-brand-panel__location" lang="en">SUZHOU WUJIANG</div>
           <p className="login-brand-panel__slogan">
@@ -133,7 +128,7 @@ export default function Login() {
         <div className="login-form-shell">
           <header className="login-product-brand">
             <img src={policeEmblem} alt="中华人民共和国人民警察警徽" />
-            <h1>滨湖公安智慧平台</h1>
+            <h1>智慧平台</h1>
           </header>
 
           <div className="login-form-card">

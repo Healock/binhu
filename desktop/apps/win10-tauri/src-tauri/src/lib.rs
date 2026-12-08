@@ -26,6 +26,11 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 static SAVE_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(windows)]
+const PRODUCT_NAME: &str = "智慧平台";
+#[cfg(windows)]
+const LEGACY_SHORTCUTS: [&str; 2] = ["滨湖智慧平台.lnk", "BinhuDesktop.lnk"];
+
+#[cfg(windows)]
 pub fn ensure_windows_shortcuts() {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows::core::{Interface, PCWSTR};
@@ -55,7 +60,7 @@ pub fn ensure_windows_shortcuts() {
         let target_w = wide(target);
         let working_w = wide(working_directory);
         let icon_w = wide(icon);
-        let product_w: Vec<u16> = "滨湖智慧平台"
+        let product_w: Vec<u16> = PRODUCT_NAME
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -112,23 +117,15 @@ pub fn ensure_windows_shortcuts() {
     if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
         return;
     }
-    let desktop_written = write_shortcut(
-        &desktop.join("滨湖智慧平台.lnk"),
-        &target,
-        working_directory,
-        &icon,
-    );
-    let start_menu_written = write_shortcut(
-        &start_menu.join("滨湖智慧平台.lnk"),
-        &target,
-        working_directory,
-        &icon,
-    );
-    if desktop_written {
-        let _ = fs::remove_file(desktop.join("BinhuDesktop.lnk"));
-    }
-    if start_menu_written {
-        let _ = fs::remove_file(start_menu.join("BinhuDesktop.lnk"));
+    let shortcut = format!("{PRODUCT_NAME}.lnk");
+    for location in [desktop, start_menu] {
+        if write_shortcut(&location.join(&shortcut), &target, working_directory, &icon) {
+            for legacy in LEGACY_SHORTCUTS {
+                if legacy != shortcut.as_str() {
+                    let _ = fs::remove_file(location.join(legacy));
+                }
+            }
+        }
     }
     unsafe { CoUninitialize() };
 }
@@ -155,8 +152,10 @@ pub fn remove_windows_shortcuts() {
     ];
     for location in locations {
         let Some(location) = location else { continue };
-        let _ = std::fs::remove_file(location.join("滨湖智慧平台.lnk"));
-        let _ = std::fs::remove_file(location.join("BinhuDesktop.lnk"));
+        let _ = fs::remove_file(location.join(format!("{PRODUCT_NAME}.lnk")));
+        for legacy in LEGACY_SHORTCUTS {
+            let _ = fs::remove_file(location.join(legacy));
+        }
     }
 }
 
