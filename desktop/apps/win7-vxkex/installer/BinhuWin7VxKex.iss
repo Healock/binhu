@@ -1,8 +1,8 @@
 #ifndef AppVersion
-  #define AppVersion "0.33.3"
+  #define AppVersion "0.33.4"
 #endif
 #ifndef NumericVersion
-  #define NumericVersion "0.33.3.0"
+  #define NumericVersion "0.33.4.0"
 #endif
 #ifndef VelopackSetup
   #error VelopackSetup must point to the baseline Velopack Setup executable.
