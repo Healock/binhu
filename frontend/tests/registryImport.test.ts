@@ -67,7 +67,7 @@ test('户号表与确认接口保留长请求超时，告知书改为后台任�
   )
 
   assert.match(apiSource, /api\.post\('\/registry\/imports\/households\/preview', form, \{[\s\S]*?timeout: 300_000/)
-  assert.match(apiSource, /api\.post\(`\/registry\/imports\/households\/\$\{batchId\}\/confirm`, \{\}, \{[\s\S]*?timeout: 300_000/)
+  assert.match(apiSource, /api\.post\(`\/registry\/imports\/households\/\$\{batchId\}\/confirm`, \{ replace_current: true \}, \{[\s\S]*?timeout: 300_000/)
   assert.match(apiSource, /api\.post\(`\/registry\/imports\/certificates\/\$\{batchId\}\/confirm`, \{\}, \{[\s\S]*?timeout: 300_000/)
   assert.match(apiSource, /api\.post\('\/registry\/imports\/certificates\/source-runs', \{\}/)
   assert.match(apiSource, /api\.get\('\/registry\/imports\/certificates\/source-runs\/latest'\)/)

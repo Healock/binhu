@@ -103,11 +103,12 @@ def compare_certificate_snapshot(
     incoming = list(incoming_rows)
     existing = list(existing_rows)
     property_rows = list(property_rows)
-    properties = {
-        (normalize_address(row.get("normalized_address") or row.get("address") or ""),
-         normalize_community(row.get("community_name") or row.get("community") or "")): row
-        for row in property_rows
-    }
+    matches = defaultdict(dict)
+    for row in property_rows:
+        key = (normalize_address(row.get("normalized_address") or row.get("address") or ""),
+               normalize_community(row.get("community_name") or row.get("community") or ""))
+        matches[key][int(row["id"])] = row
+    properties = {key: next(iter(rows.values())) for key, rows in matches.items() if len(rows) == 1}
     properties_by_id = {int(row["id"]): row for row in property_rows}
     conflicted_ids = {
         int(prop["id"])
@@ -270,7 +271,7 @@ async def load_certificate_comparison(conn, rows: Iterable[dict[str, Any]], clas
         identity_graph = await load_property_identity_graph(cur)
         await cur.execute(
             "SELECT p.id,p.normalized_address,p.housing_type,c.name "
-            "FROM registry_properties p LEFT JOIN OnlineData._communities c ON c.id=p.community_id"
+            "FROM registry_properties p LEFT JOIN OnlineData._communities c ON c.id=p.community_id WHERE p.household_snapshot_missing=0 AND p.household_status<>'已注销'"
         )
         properties.extend(
             {"id": int(row[0]), "normalized_address": str(row[1] or ""), "housing_type": str(row[2] or ""), "community_name": str(row[3] or "")}
@@ -278,7 +279,7 @@ async def load_certificate_comparison(conn, rows: Iterable[dict[str, Any]], clas
         )
         await cur.execute(
             "SELECT p.id,p.normalized_address,p.housing_type,a.alias "
-            "FROM registry_properties p JOIN OnlineData._community_aliases a ON a.community_id=p.community_id"
+            "FROM registry_properties p JOIN OnlineData._community_aliases a ON a.community_id=p.community_id WHERE p.household_snapshot_missing=0 AND p.household_status<>'已注销'"
         )
         properties.extend(
             {"id": int(row[0]), "normalized_address": str(row[1] or ""), "housing_type": str(row[2] or ""), "community_name": str(row[3] or "")}
@@ -309,7 +310,7 @@ async def load_certificate_comparison(conn, rows: Iterable[dict[str, Any]], clas
             await cur.execute(
                 "SELECT p.id,p.normalized_address,p.housing_type,c.name "
                 "FROM registry_properties p LEFT JOIN OnlineData._communities c ON c.id=p.community_id "
-                f"WHERE p.id IN ({placeholders})",
+                f"WHERE p.household_snapshot_missing=0 AND p.household_status<>'已注销' AND p.id IN ({placeholders})",
                 tuple(missing_property_ids),
             )
             properties.extend(

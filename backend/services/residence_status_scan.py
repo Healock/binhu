@@ -656,7 +656,7 @@ async def _process_one(
                                 SELECT COUNT(DISTINCT property.id),
                                        COUNT(DISTINCT CASE WHEN property.id<>%s THEN property.id END)
                                 FROM `{registry}`.registry_properties AS property
-                                WHERE property.status='active'
+                                WHERE property.status='active' AND property.household_snapshot_missing=0
                                   AND property.community_id=%s
                                   AND (
                                     property.normalized_address=%s

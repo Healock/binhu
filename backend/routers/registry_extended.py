@@ -43,8 +43,7 @@ from services.registry_import import (
     ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED,
     ISSUE_HOUSEHOLD_MISSING_TYPE,
     classify_certificate_rows,
-    classify_household_rows,
-    classify_household_file_rows,
+    classify_household_snapshot_rows,
     household_community_candidates,
     issue_problem_details,
     normalize_address,
@@ -62,7 +61,6 @@ from services.registry_visit_history import (
     load_property_visit_history,
     load_property_visit_summaries,
 )
-from services.registry_property_identity import current_household_snapshot, property_snapshot
 from services.registry_property_canonical import load_property_identity_graph
 from services.registry_certificate_jobs import (
     create_certificate_source_run,
@@ -79,12 +77,6 @@ router = APIRouter(prefix="/api/registry", tags=["辖区档案"])
 REGISTRY_IMPORT_WRITE_CHUNK = 500
 HOUSEHOLD_IMPORT_MAX_BYTES = 50 * 1024 * 1024
 HOUSEHOLD_IMPORT_MAX_ROWS = 100000
-HOUSEHOLD_RETRYABLE_ISSUE_REASONS = frozenset({
-    "现有档案的来源更新时间更晚或本次缺少更新时间，不能用旧快照覆盖",
-})
-HOUSEHOLD_RETRYABLE_ISSUE_TYPES = frozenset({
-    "household_community_unresolved",
-})
 HOUSEHOLD_FULL_SNAPSHOT_SUPERSEDE_NOTE = "已由更新的全量户号表确认替代"
 
 
@@ -2127,7 +2119,7 @@ async def preview_household_import(
         row["source_file"] = normalize_text(file.filename)[:255]
         row["source_file_sha256"] = digest
         row["import_source_ref"] = _household_source_ref(row)
-    classified = classify_household_file_rows(rows)
+    classified = classify_household_snapshot_rows(rows)
     summary = {
         "files": [{
             "file_name": normalize_text(file.filename)[:255],
@@ -2221,7 +2213,7 @@ async def preview_household_files(
     # Include declarations in identity; changing a source state creates a new reviewed batch.
     identity = sorted((item["sha256"], item["housing_type"], item["household_status"]) for item in manifest)
     file_hash = hashlib.sha256(json.dumps(["household-files-v1", identity], separators=(",", ":")).encode()).hexdigest()
-    classified = classify_household_file_rows(rows)
+    classified = classify_household_snapshot_rows(rows)
     summary = {"files": manifest, "file_count": len(files), "duplicate_row_count": classified["duplicate_row_count"],
                "unique_household_count": len({(normalize_community(row.get('community')), normalize_text(row.get('house_no'))) for row in rows if normalize_text(row.get('house_no'))}),
                "missing_household_number_count": sum(not normalize_text(row.get("house_no")) for row in rows),
@@ -2319,466 +2311,160 @@ async def _preview_household_rows(request, rows, classified, file_hash, file_nam
     return result
 
 
-async def confirm_household_import(
-    batch_id: int,
-    request: Request,
-    user: dict = Depends(require_permission(REGISTRY_IMPORT_MANAGE)),
-    conn=Depends(get_registry_db),
-):
+async def confirm_household_import(batch_id: int, request: Request | None, user: dict, conn):
+    # Serialize the publication of household snapshots across workers. The latest
+    # accepted batch and the properties must be updated in the same transaction.
+    lock_name = "binhu:household:" + hashlib.sha256(settings.MYSQL_REGISTRY_DB.encode()).hexdigest()[:32]
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT GET_LOCK(%s, 5)", (lock_name,))
+        if (await cur.fetchone())[0] != 1:
+            raise HTTPException(409, "另一批户号表正在确认，请稍后重试")
+    try:
+        result = await _publish_household_snapshot(batch_id, user, conn)
+    finally:
+        async with conn.cursor() as cur:
+            try:
+                await cur.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
+            except BaseException:
+                conn.close()
+                raise
+    if not result["idempotent"]:
+        await record_admin_audit(
+            user, "registry.household_import.confirm", target_type="registry_source_batch",
+            target_name=str(batch_id),
+            detail={key: result[key] for key in (
+                "imported_count", "pending_issue_count", "superseded_issue_count", "removed_from_current_count",
+            )},
+            **(request_audit_fields(request) if request is not None else {}),
+        )
+    return result
+
+
+async def _publish_household_snapshot(batch_id: int, user: dict, conn) -> dict:
     await conn.begin()
-    imported = 0
-    inserted = updated = 0
-    superseded_issue_count = 0
     try:
         async with conn.cursor() as cur:
-            await cur.execute("SELECT status, imported_count FROM registry_source_batches WHERE id=%s AND source_type='household' FOR UPDATE", (batch_id,))
+            await cur.execute(
+                "SELECT status,household_replace_confirmed FROM registry_source_batches "
+                "WHERE id=%s AND source_type='household' FOR UPDATE", (batch_id,),
+            )
             batch = await cur.fetchone()
             if not batch:
                 raise HTTPException(404, "户号表导入批次不存在")
-            if str(batch[0]) == "imported":
+            if batch[0] == "imported":
                 await conn.rollback()
                 return {"batch_id": batch_id, "status": "imported", "imported_count": 0, "idempotent": True}
-            previous_imported = int(batch[1])
-            # Household workbooks are complete snapshots.  Once this batch is
-            # being confirmed, older pending household issues no longer
-            # describe the current source and must leave the active queue.
-            # Keep the rows as superseded evidence instead of deleting audit
-            # history.  Restrict the update to older batches so a delayed
-            # confirmation can never hide a newer snapshot's issues.
+            if not batch[1]:
+                raise HTTPException(409, "请重新预览并确认本批为完整户号表")
             await cur.execute(
-                "UPDATE registry_import_issues SET status='superseded',review_note=%s,"
-                "reviewed_by=NULL,reviewed_at=UTC_TIMESTAMP() "
-                "WHERE source_type='household' AND status='pending' "
-                "AND (batch_id IS NULL OR batch_id<%s)",
-                (HOUSEHOLD_FULL_SNAPSHOT_SUPERSEDE_NOTE, batch_id),
+                "SELECT MAX(id) FROM registry_source_batches WHERE source_type='household' "
+                "AND status IN ('imported','partially_imported')",
             )
-            superseded_issue_count = int(cur.rowcount or 0)
-            # Active identity mappings are read-only in this PR.  Importing a
-            # later household snapshot must still target the current archive,
-            # otherwise a historical household number can recreate a second
-            # visible property.
-            identity_graph = await load_property_identity_graph(cur)
-            if batch[0] in {"preview", "partially_imported"}:
-                from services.household_preview_repair import repair_household_preview
-                await repair_household_preview(cur, batch_id)
+            latest = (await cur.fetchone())[0]
+            if latest is not None and latest > batch_id:
+                raise HTTPException(409, "已有更新的户号表生效，请获取最新全量文件并重新预览")
             await cur.execute(
-                "SELECT id, source_ref, payload_json FROM registry_source_records WHERE batch_id=%s AND entity_type='household_property' AND entity_id IS NULL ORDER BY id",
-                (batch_id,),
+                "SELECT id,source_ref,payload_json FROM registry_source_records "
+                "WHERE batch_id=%s AND entity_type='household_property' ORDER BY id LIMIT %s",
+                (batch_id, HOUSEHOLD_IMPORT_MAX_ROWS + 1),
             )
             records = await cur.fetchall()
-            await cur.execute(
-                "SELECT source_ref, issue_type, reason FROM registry_import_issues "
-                "WHERE batch_id=%s AND status='pending'",
-                (batch_id,),
-            )
-            pending_issues = await cur.fetchall()
-            retryable_issue_refs = {
-                str(source_ref)
-                for source_ref, issue_type, reason in pending_issues
-                if str(reason or "") in HOUSEHOLD_RETRYABLE_ISSUE_REASONS
-                or str(issue_type or "") in HOUSEHOLD_RETRYABLE_ISSUE_TYPES
-            }
-            blocked_refs = {
-                str(source_ref)
-                for source_ref, issue_type, reason in pending_issues
-                if str(reason or "") not in HOUSEHOLD_RETRYABLE_ISSUE_REASONS
-                and str(issue_type or "") not in HOUSEHOLD_RETRYABLE_ISSUE_TYPES
-            }
-            retryable_issue_types = {
-                str(source_ref): str(issue_type or "")
-                for source_ref, issue_type, _reason in pending_issues
-                if str(source_ref) in retryable_issue_refs
-            }
-            import_rows: list[tuple[int, str, dict]] = []
-            superseded_source_refs: dict[str, list[int]] = {}
-            for record_id, source_ref, payload_json in records:
-                if str(source_ref) in blocked_refs:
-                    continue
-                payload = _json(payload_json, {})
-                if payload.get("import_skip"):
-                    target_ref = normalize_text(payload.get("import_duplicate_of"))
-                    if target_ref:
-                        superseded_source_refs.setdefault(target_ref, []).append(int(record_id))
-                    continue
-                address = normalize_text(payload.get("address"))
-                normalized = normalize_address(address)
-                if not normalized:
-                    continue
-                import_rows.append((int(record_id), str(source_ref), payload))
+            if not records or len(records) > HOUSEHOLD_IMPORT_MAX_ROWS:
+                raise HTTPException(422, "户号表为空或超出行数限制，请重新导出完整户号表")
 
-            # Resolve aliases once per source community instead of once per row.
-            community_cache: dict[str, tuple[int | None, str] | None] = {}
-            unresolved_community_issues: list[tuple] = []
-            resolved_rows: list[tuple[int, str, dict, int | None, str, str]] = []
-            for record_id, source_ref, payload in import_rows:
-                community_name = normalize_community(payload.get("community"))
-                if community_name not in community_cache:
+            # Re-evaluate the original rows under the current contract, including
+            # previews saved before this change. Resolve aliases before grouping.
+            ids_by_ref, communities, normalized_rows, issues = {}, {}, [], []
+            for record_id, source_ref, payload_json in records:
+                payload = _json(payload_json, {})
+                payload["import_source_ref"] = str(source_ref)
+                ids_by_ref[str(source_ref)] = record_id
+                community = normalize_community(payload.get("community"))
+                if community not in communities:
                     try:
-                        community_cache[community_name] = await _household_import_community(
-                            cur,
-                            community_name,
-                        )
+                        communities[community] = await _household_import_community(cur, community)
                     except HTTPException as exc:
                         if exc.status_code not in {409, 422}:
                             raise
-                        community_cache[community_name] = None
-                resolved_community = community_cache[community_name]
-                if resolved_community is None:
-                    issue_values = (
-                        normalize_address(payload.get("address")) or source_ref,
-                        json.dumps(_issue_payload(payload), ensure_ascii=False),
-                        "所属社区无法唯一对应到启用的正式社区或别名，需人工核对",
-                        batch_id,
-                        ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED,
-                        source_ref,
-                    )
-                    if retryable_issue_types.get(str(source_ref)) == ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED:
-                        await cur.execute(
-                            "UPDATE registry_import_issues SET entity_key=%s, payload_json=%s, reason=%s, "
-                            "review_note='', reviewed_by=NULL, reviewed_at=NULL "
-                            "WHERE batch_id=%s AND issue_type=%s AND source_type='household' "
-                            "AND source_ref=%s AND status='pending'",
-                            issue_values,
-                        )
-                    else:
-                        unresolved_community_issues.append((
-                            batch_id,
-                            ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED,
-                            "household",
-                            source_ref,
-                            normalize_address(payload.get("address")) or source_ref,
-                            json.dumps(_issue_payload(payload), ensure_ascii=False),
-                            "所属社区无法唯一对应到启用的正式社区或别名，需人工核对",
-                        ))
+                        communities[community] = None
+                resolved = communities[community]
+                address = normalize_address(payload.get("address"))
+                if not resolved or not address:
+                    issues.append((batch_id, ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED, "household", source_ref,
+                                   address or source_ref, json.dumps(payload, ensure_ascii=False),
+                                   "社区无法唯一对应到正式社区或地址缺失，请检查户号表"))
                     continue
-                community_id, canonical_name = resolved_community
-                address = normalize_text(payload.get("address"))
-                resolved_rows.append((record_id, source_ref, payload, community_id, canonical_name, normalize_address(address)))
-                if retryable_issue_types.get(str(source_ref)) == ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED:
-                    await cur.execute(
-                        "UPDATE registry_import_issues SET status='resolved', "
-                        "review_note='社区别名已解析，已重新进入确认流程', reviewed_by=NULL, reviewed_at=UTC_TIMESTAMP() "
-                        "WHERE batch_id=%s AND issue_type=%s AND source_type='household' "
-                        "AND source_ref=%s AND status='pending'",
-                        (batch_id, ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED, source_ref),
-                    )
-            await _bulk_insert_import_issues(cur, unresolved_community_issues)
+                community_id, official_name = resolved
+                payload["community"] = official_name
+                payload["community_id"] = community_id
+                normalized_rows.append(payload)
+            classified = classify_household_snapshot_rows(normalized_rows)
+            for issue in classified["issues"]:
+                payload = issue["payload"]
+                issues.append((batch_id, issue["issue_type"], "household", payload["import_source_ref"],
+                               issue["entity_key"], json.dumps(payload, ensure_ascii=False), issue["reason"]))
+            candidates = classified["normal_rows"]
+            superseded_source_refs: dict[str, list[int]] = {}
+            for payload in normalized_rows:
+                if target_ref := payload.get("import_duplicate_of"):
+                    superseded_source_refs.setdefault(target_ref, []).append(ids_by_ref[payload["import_source_ref"]])
 
-            # A reused household number may describe a different property over
-            # time. Preserve older addresses as cancelled historical records.
-            address_groups = {}
-            reuse_groups = {}
-            numbered_addresses = {}
-            identity_issues = []
-            for item in resolved_rows:
-                number = normalize_text(item[2].get("house_no"))
-                if number:
-                    reuse_groups.setdefault((item[3], number), []).append(item)
-                    numbered_addresses.setdefault((item[3], item[5]), set()).add(number)
-                address_groups.setdefault((item[3], item[5]), []).append(item)
-            conflicting_refs = set()
-            historical_refs = set()
-            for group in address_groups.values():
-                if len({normalize_text(item[2].get("house_no")) for item in group} - {""}) < 2:
-                    continue
-                snapshots = [{**item[2], "community_id": item[3], "ref": item[1]} for item in group]
-                current = current_household_snapshot(snapshots)
-                if current:
-                    winner = current["ref"]
-                    for item in group:
-                        if item[1] != winner:
-                            superseded_source_refs.setdefault(winner, []).append(item[0])
-                            historical_refs.add(item[1])
-                else:
-                    for item in group:
-                        conflicting_refs.add(item[1])
-                        identity_issues.append((batch_id, ISSUE_HOUSEHOLD_DUPLICATE, "household", item[1], item[5],
-                                                json.dumps(_issue_payload(item[2]), ensure_ascii=False),
-                                                "同社区同地址有不同户号，无法证明注销后重新登记的沿革，需核对来源状态及更新时间"))
-            conflicting_refs.update(item[1] for group in address_groups.values() if len(group) > 1
-                                    for item in group if not normalize_text(item[2].get("house_no")))
-            for group in reuse_groups.values():
-                if len({item[5] for item in group}) < 2:
-                    continue
-                timestamps = [_source_datetime(item[2].get("updated_at")) for item in group]
-                if not all(timestamps) or len(set(timestamps)) != len(timestamps):
-                    conflicting_refs.update(item[1] for item in group)
-                    continue
-                ordered = sorted(zip(timestamps, group), key=lambda value: value[0])
-                for _, historical in ordered[:-1]:
-                    if "household_status" in historical[2]:
-                        historical[2]["source_household_status"] = historical[2]["household_status"]
-                    historical[2]["household_status"] = "已注销"
-            resolved_rows = [item for item in resolved_rows if item[1] not in conflicting_refs | historical_refs]
-            for group in reuse_groups.values():
-                if not any(item[1] in conflicting_refs for item in group):
-                    continue
-                for item in group:
-                    if item[1] in conflicting_refs:
-                        identity_issues.append((batch_id, ISSUE_HOUSEHOLD_DUPLICATE, "household", item[1], item[5],
-                                                json.dumps(_issue_payload(item[2]), ensure_ascii=False),
-                                                "同社区同户号对应多个地址，但更新时间缺失或相同，无法判断房屋沿革"))
-            await _bulk_insert_import_issues(cur, identity_issues)
-
-            # Fetch and lock existing properties in chunks to avoid an N+1 query
-            # for the large historical workbook.
-            existing_by_id = {}
-            existing_raw_ids: set[int] = set()
-            for offset in range(0, len(resolved_rows), 500):
-                chunk = resolved_rows[offset:offset + 500]
-                keys = sorted({item[5] for item in chunk if item[5]})
-                if not keys:
-                    continue
-                placeholders = ",".join(["%s"] * len(keys))
-                numbers = sorted({normalize_text(item[2].get("house_no")) for item in chunk if normalize_text(item[2].get("house_no"))})
-                number_clause = f" OR source_house_no IN ({','.join(['%s'] * len(numbers))})" if numbers else ""
+            # Reuse an existing ID only for an exact registration key and the
+            # same address. A number reused at another address gets a new ID.
+            identity_graph = await load_property_identity_graph(cur)
+            by_key = {}
+            for chunk in _chunked(candidates, REGISTRY_IMPORT_WRITE_CHUNK):
+                keys = sorted({normalize_address(row["address"]) for row in chunk})
                 await cur.execute(
-                    "SELECT id, community_id, street, natural_address, building, room, normalized_address, source_house_no, "
-                    "source_updated_at, housing_type, residence_type, household_status "
-                    f"FROM registry_properties WHERE normalized_address IN ({placeholders}){number_clause} FOR UPDATE",
-                    tuple(keys + numbers),
+                    "SELECT id,community_id,source_house_no,normalized_address,household_snapshot_missing "
+                    "FROM registry_properties WHERE source_type='household' AND normalized_address IN ("
+                    + ",".join(["%s"] * len(keys)) + ") FOR UPDATE", tuple(keys),
                 )
-                for existing_row in await cur.fetchall():
-                    raw_id = int(existing_row[0])
-                    existing_raw_ids.add(raw_id)
-                    canonical_id = identity_graph.resolve(raw_id).canonical_id
-                    projected_row = (canonical_id, *existing_row[1:])
-                    current = existing_by_id.get(canonical_id)
-                    # If both sides match the same import key, prefer the
-                    # actual current row over its historical counterpart.
-                    if current is None or raw_id == canonical_id:
-                        existing_by_id[canonical_id] = projected_row
-            canonical_targets = {
-                identity_graph.resolve(identifier).canonical_id
-                for identifier in existing_raw_ids
-                if identity_graph.resolve(identifier).redirected
-            }
-            if canonical_targets:
-                placeholders = ",".join(["%s"] * len(canonical_targets))
-                await cur.execute(
-                    "SELECT id, community_id, street, natural_address, building, room, normalized_address, source_house_no, "
-                    "source_updated_at, housing_type, residence_type, household_status "
-                    f"FROM registry_properties WHERE id IN ({placeholders}) FOR UPDATE",
-                    tuple(sorted(canonical_targets)),
-                )
-                for current_row in await cur.fetchall():
-                    existing_by_id[int(current_row[0])] = current_row
-            address_cache, household_cache = {}, {}
-            for existing_row in existing_by_id.values():
-                address_cache.setdefault((str(existing_row[6]), existing_row[1]), []).append(existing_row)
-                number = normalize_text(existing_row[7])
-                if number:
-                    household_cache.setdefault((number, existing_row[1]), []).append(existing_row)
-            newer_property_ids = set()
-            # Source records can still point at the historical ID.  Include
-            # both sides when checking for a newer batch, otherwise a current
-            # record would be missed and an older import could overwrite it.
-            existing_ids = sorted(existing_raw_ids | canonical_targets)
-            for offset in range(0, len(existing_ids), 500):
-                ids = existing_ids[offset:offset + 500]
-                await cur.execute(
-                    "SELECT DISTINCT entity_id FROM registry_source_records WHERE entity_type='household_property' "
-                    f"AND entity_id IN ({','.join(['%s'] * len(ids))}) AND batch_id>%s FOR UPDATE",
-                    (*ids, batch_id),
-                )
-                newer_property_ids.update(
-                    identity_graph.resolve(int(item[0])).canonical_id
-                    for item in await cur.fetchall()
-                )
+                for prop_id, community_id, number, address, missing in await cur.fetchall():
+                    if identity_graph.resolve(prop_id).canonical_id != prop_id:
+                        continue
+                    by_key.setdefault((community_id, normalize_text(number), address), {})[prop_id] = bool(missing)
 
-            new_rows: list[tuple[int, str, dict, int | None, str, str]] = []
-            existing_issues = []
-            for record_id, source_ref, payload, community_id, canonical_name, normalized in resolved_rows:
-                address = normalize_text(payload.get("address"))
-                number = normalize_text(payload.get("house_no"))
-                address_matches = address_cache.get((normalized, community_id), [])
-                household_matches = household_cache.get((number, community_id), []) if number else []
-                exact_household_matches = [item for item in household_matches if str(item[6] or "") == normalized]
-                # Household number matches take precedence, but a dated
-                # cancellation/re-registration may retain the physical house ID.
-                legacy_matches = [item for item in address_matches if not normalize_text(item[7])]
-                if number and len(numbered_addresses.get((community_id, normalized), ())) > 1:
-                    legacy_matches = []
-                fallback_matches = legacy_matches if number else address_matches
-                existing = (
-                    exact_household_matches[0] if len(exact_household_matches) == 1 else
-                    household_matches[0] if len(household_matches) == 1 else
-                    fallback_matches[0] if len(fallback_matches) == 1 else None
-                )
-                reason = ""
-                historical_only = False
-                obsolete_matches = []
-                reused_matches = []
-                if number and not household_matches and address_matches and not legacy_matches:
-                    incoming = {**payload, "community_id": community_id}
-                    snapshots = [property_snapshot(item) for item in address_matches]
-                    current = current_household_snapshot([*snapshots, incoming])
-                    if len(address_matches) == 1 and current is not None:
-                        existing = address_matches[0]
-                        historical_only = current is not incoming
-                    else:
-                        reason = "同社区同地址已有其他户号档案，需先核对注销沿革或整理历史重复档案后重试"
-                if len(exact_household_matches) > 1:
-                    property_times = [item[8] for item in exact_household_matches]
-                    if all(property_times) and len(set(property_times)) == len(property_times):
-                        existing = max(exact_household_matches, key=lambda item: item[8])
-                        obsolete_matches = [item for item in exact_household_matches if int(item[0]) != int(existing[0])]
-                    else:
-                        reason = "户号或地址对应多份现有档案，但档案更新时间缺失或并列，无法安全合并"
-                elif (
-                    not exact_household_matches and not household_matches and len(fallback_matches) > 1
-                ):
-                    reason = "户号或地址对应多份现有档案，请管理员核对档案后重新导入"
-                elif household_matches and not exact_household_matches:
-                    if address_matches:
-                        reason = "户号复用的新地址已有其他档案，需先核对房屋身份后重试"
-                    incoming_updated_at = _source_datetime(payload.get("updated_at"))
-                    old_times = [item[8] if len(item) > 8 else None for item in household_matches]
-                    comparable_old_times = [_source_datetime(value) for value in old_times]
-                    if (
-                        incoming_updated_at
-                        and comparable_old_times
-                        and all(value is not None for value in comparable_old_times)
-                        and all(incoming_updated_at > value for value in comparable_old_times)
-                    ):
-                        reused_matches = household_matches
-                        existing = None
-                    else:
-                        reason = "同社区同户号的地址已变化，但更新时间不能证明新地址较新，需核对来源时间"
-                if not reason and not historical_only and any(int(item[0]) in newer_property_ids for item in [*household_matches, *([existing] if existing else [])]):
-                    reason = "该档案已有更新批次的户号表来源，请取得最新文件重新预览，不能用旧批次覆盖"
-                if not reason and existing and not historical_only:
-                    current_source_time = _source_datetime(existing[8]) if len(existing) > 8 else None
-                    incoming_source_time = _source_datetime(payload.get("updated_at"))
-                    has_snapshot_fields = len(existing) >= 12
-                    same_snapshot = has_snapshot_fields and (
-                        normalize_address(existing[3]) == normalized
-                        and normalize_text(existing[9]) == normalize_text(payload.get("housing_type"))
-                        and normalize_text(existing[10]) == normalize_text(payload.get("residence_type"))
-                        and normalize_text(existing[11]) == normalize_household_status(payload.get("household_status"))
-                    )
-                    if current_source_time and (
-                        incoming_source_time is None or incoming_source_time < current_source_time
-                    ):
-                        if same_snapshot:
-                            historical_only = True
-                        else:
-                            reason = "现有档案的来源更新时间更晚或本次缺少更新时间，不能用旧快照覆盖"
-                    elif has_snapshot_fields and not same_snapshot and (current_source_time is None or incoming_source_time is None):
-                        # Without both timestamps a changed snapshot cannot
-                        # prove that it is newer. Keep it reviewable instead
-                        # of letting a retryable historical issue overwrite
-                        # the current property.
-                        reason = "现有档案或本次来源缺少可比较更新时间，内容有差异，不能安全覆盖"
-                    elif current_source_time and incoming_source_time == current_source_time and not same_snapshot:
-                        reason = "现有档案与来源更新时间相同但内容冲突，不能按导入顺序覆盖"
-                if reason:
-                    issue_values = (
-                        normalized,
-                        json.dumps(_issue_payload(payload), ensure_ascii=False),
-                        reason,
-                        batch_id,
-                        ISSUE_HOUSEHOLD_DUPLICATE,
-                        source_ref,
-                    )
-                    if source_ref in retryable_issue_refs:
-                        await cur.execute(
-                            "UPDATE registry_import_issues SET entity_key=%s, payload_json=%s, reason=%s, "
-                            "review_note='', reviewed_by=NULL, reviewed_at=NULL "
-                            "WHERE batch_id=%s AND issue_type=%s AND source_type='household' "
-                            "AND source_ref=%s AND status='pending'",
-                            issue_values,
-                        )
-                    else:
-                        existing_issues.append((batch_id, ISSUE_HOUSEHOLD_DUPLICATE, "household", source_ref, normalized,
-                                                json.dumps(_issue_payload(payload), ensure_ascii=False), reason))
+            updates, links, new_rows = [], [], []
+            for payload in candidates:
+                source_ref = payload["import_source_ref"]
+                record_id = ids_by_ref[source_ref]
+                community_id, community = payload["community_id"], payload["community"]
+                number, address = normalize_text(payload.get("house_no")), normalize_address(payload["address"])
+                matches = by_key.get((community_id, number, address), {})
+                current = [prop_id for prop_id, missing in matches.items() if not missing]
+                if len(current) > 1 or (not current and len(matches) > 1):
+                    issues.append((batch_id, ISSUE_HOUSEHOLD_DUPLICATE, "household", source_ref, address,
+                                   json.dumps(payload, ensure_ascii=False), "同一登记对应多份平台档案，请核对后重试"))
                     continue
-                if historical_only:
-                    await cur.execute("UPDATE registry_source_records SET entity_id=%s WHERE id=%s", (int(existing[0]), record_id))
-                    for duplicate_id in superseded_source_refs.get(source_ref, []):
-                        await cur.execute("UPDATE registry_source_records SET entity_id=%s WHERE id=%s AND entity_id IS NULL", (int(existing[0]), duplicate_id))
-                    await cur.execute(
-                        "UPDATE registry_import_issues SET status='resolved', "
-                        "review_note='与现有档案内容一致，已关联来源且保留现有档案', "
-                        "reviewed_by=NULL, reviewed_at=UTC_TIMESTAMP() "
-                        "WHERE batch_id=%s AND issue_type=%s AND source_type='household' "
-                        "AND source_ref=%s AND status='pending'",
-                        (batch_id, ISSUE_HOUSEHOLD_DUPLICATE, source_ref),
-                    )
-                    imported += 1
+                prop_id = current[0] if current else next(iter(matches), None)
+                if prop_id is None:
+                    new_rows.append((record_id, source_ref, payload, community_id, community, address))
                     continue
-                if obsolete_matches:
-                    await cur.executemany(
-                        "UPDATE registry_properties SET household_status='已注销', "
-                        "current_version=current_version+IF(NOT(household_status <=> '已注销'),1,0), "
-                        "updated_by=%s WHERE id=%s",
-                        [(user["id"], int(item[0])) for item in obsolete_matches],
-                    )
-                if reused_matches:
-                    await cur.executemany(
-                        "UPDATE registry_properties SET household_status='已注销', "
-                        "current_version=current_version+IF(NOT(household_status <=> '已注销'),1,0), "
-                        "updated_by=%s WHERE id=%s",
-                        [(user["id"], int(item[0])) for item in reused_matches],
-                    )
-                if existing:
-                    await cur.execute(
-                        "UPDATE registry_properties SET community_id=%s, community_name_snapshot=%s, natural_address=%s, "
-                        "housing_type=%s, residence_type=%s, source_house_no=%s, source_updated_at=COALESCE(%s,source_updated_at), source_type=%s, source_ref=%s, "
-                        "current_version=current_version+IF(%s IS NOT NULL AND NOT(household_status <=> %s),1,0), "
-                        "household_status=COALESCE(%s,household_status), updated_by=%s WHERE id=%s",
-                        (community_id, canonical_name, address, payload.get("housing_type") or "", payload.get("residence_type") or "",
-                         number or existing[7] or "", _source_datetime(payload.get("updated_at")), "household", str(source_ref),
-                         *([normalize_household_status(payload.get("household_status")) if "household_status" in payload else None] * 3),
-                         user["id"], existing[0]),
-                    )
-                    property_id = int(existing[0])
-                    previous_address = (str(existing[2] or ""), str(existing[3] or ""), str(existing[4] or ""), str(existing[5] or ""))
-                    if previous_address != ("", address, "", ""):
-                        await cur.execute(
-                            "SELECT COALESCE(MAX(version_no), 0) FROM registry_property_address_versions WHERE property_id=%s",
-                            (property_id,),
-                        )
-                        next_version = int((await cur.fetchone())[0]) + 1
-                        await cur.execute(
-                            "UPDATE registry_property_address_versions SET effective_to=UTC_TIMESTAMP() "
-                            "WHERE property_id=%s AND effective_to IS NULL",
-                            (property_id,),
-                        )
-                        await cur.execute(
-                            "INSERT INTO registry_property_address_versions "
-                            "(property_id, version_no, street, natural_address, building, room, normalized_address, "
-                            "effective_from, source_type, source_ref, change_reason, changed_by) "
-                            "VALUES (%s,%s,'',%s,'','',%s,UTC_TIMESTAMP(),'household',%s,'户号表导入地址更新',%s)",
-                            (property_id, next_version, address, normalized, str(source_ref), user["id"]),
-                        )
-                    else:
-                        await cur.execute(
-                            "SELECT 1 FROM registry_property_address_versions WHERE property_id=%s LIMIT 1",
-                            (property_id,),
-                        )
-                        if not await cur.fetchone():
-                            await cur.execute(
-                                "INSERT INTO registry_property_address_versions "
-                                "(property_id, version_no, street, natural_address, building, room, normalized_address, "
-                                "effective_from, source_type, source_ref, change_reason, changed_by) "
-                                "VALUES (%s,1,'',%s,'','',%s,UTC_TIMESTAMP(),'household',%s,'户号表导入补齐初始地址',%s)",
-                                (property_id, address, normalized, str(source_ref), user["id"]),
-                            )
-                    await cur.execute("UPDATE registry_source_records SET entity_id=%s WHERE id=%s", (property_id, record_id))
-                    duplicate_ids = superseded_source_refs.get(source_ref, [])
-                    if duplicate_ids:
-                        await _executemany_chunked(
-                            cur,
-                            "UPDATE registry_source_records SET entity_id=%s WHERE id=%s AND entity_id IS NULL",
-                            [(property_id, duplicate_id) for duplicate_id in duplicate_ids],
-                        )
-                    imported += 1
-                    updated += 1
-                else:
-                    new_rows.append((record_id, source_ref, payload, community_id, canonical_name, normalized))
-            await _bulk_insert_import_issues(cur, existing_issues)
+                housing = payload.get("housing_type") or ""
+                residence = payload.get("residence_type") or ""
+                status = normalize_household_status(payload.get("household_status"))
+                updates.append((housing, residence, status, community, housing, residence, status,
+                                _source_datetime(payload.get("updated_at")), source_ref, user["id"], prop_id))
+                links.append((prop_id, record_id))
+                links.extend((prop_id, duplicate_id) for duplicate_id in superseded_source_refs.get(source_ref, ()))
 
+            if not (updates or new_rows):
+                raise HTTPException(422, "没有可替换当前快照的有效记录，请核对文件及社区后重新预览")
+            await _executemany_chunked(cur,
+                "UPDATE registry_properties SET current_version=current_version+IF(household_snapshot_missing=1 "
+                "OR NOT(housing_type <=> %s) OR NOT(residence_type <=> %s) OR NOT(household_status <=> %s),1,0), "
+                "community_name_snapshot=%s,housing_type=%s,residence_type=%s,household_status=%s,"
+                "source_updated_at=%s,source_ref=%s,updated_by=%s,household_snapshot_missing=0 WHERE id=%s",
+                updates,
+            )
+            # Rebuild the batch projection completely on a retry. Historical
+            # links to earlier batches and property IDs are left intact.
+            await cur.execute(
+                "UPDATE registry_source_records SET entity_id=NULL WHERE batch_id=%s "
+                "AND entity_type='household_property' AND entity_id IS NOT NULL", (batch_id,),
+            )
+            await _executemany_chunked(cur, "UPDATE registry_source_records SET entity_id=%s WHERE id=%s", links)
             await cur.execute("SELECT COALESCE(MAX(id),0) FROM registry_properties")
             before_insert_id = int((await cur.fetchone())[0])
             await _executemany_chunked(
@@ -2853,47 +2539,55 @@ async def confirm_household_import(
                 "UPDATE registry_source_records SET entity_id=%s WHERE id=%s",
                 source_links,
             )
-            imported += len(new_rows)
-            inserted = len(new_rows)
-            await cur.execute("SELECT COUNT(*) FROM registry_import_issues WHERE batch_id=%s AND status='pending'", (batch_id,))
-            pending_issue_count = int((await cur.fetchone())[0])
             await cur.execute(
-                "UPDATE registry_source_batches SET status=%s, imported_count=%s WHERE id=%s",
-                ("partially_imported" if pending_issue_count else "imported", previous_imported + imported, batch_id),
+                "UPDATE registry_properties p LEFT JOIN registry_source_records r "
+                "ON r.entity_type='household_property' AND r.entity_id=p.id AND r.batch_id=%s "
+                "SET p.household_snapshot_missing=1,p.current_version=p.current_version+1,p.updated_by=%s "
+                "WHERE p.source_type='household' AND p.household_snapshot_missing=0 AND r.id IS NULL",
+                (batch_id, user["id"]),
+            )
+            removed_from_current = int(cur.rowcount or 0)
+            # Include preview records for this batch in the reclassification,
+            # superseding their old reasons while retaining the audit history.
+            await cur.execute(
+                "UPDATE registry_import_issues SET status='superseded',review_note=%s "
+                "WHERE source_type='household' AND status='pending' AND batch_id=%s",
+                ("已按当前快照口径重新核查", batch_id),
+            )
+            await cur.execute(
+                "UPDATE registry_import_issues SET status='superseded',review_note=%s "
+                "WHERE source_type='household' AND status='pending' AND (batch_id IS NULL OR batch_id<%s)",
+                (HOUSEHOLD_FULL_SNAPSHOT_SUPERSEDE_NOTE, batch_id),
+            )
+            superseded_issue_count = int(cur.rowcount or 0)
+            await _bulk_insert_import_issues(cur, issues)
+            pending = len({item[3] for item in issues})
+            imported = len(updates) + len(new_rows)
+            status = "partially_imported" if pending else "imported"
+            await cur.execute(
+                "UPDATE registry_source_batches SET status=%s,imported_count=%s,candidate_count=%s,conflict_count=%s WHERE id=%s",
+                (status, imported, imported, pending, batch_id),
             )
         await conn.commit()
-    except Exception:
+    except BaseException:
         await conn.rollback()
         raise
-    result = {
-        "batch_id": batch_id,
-        "status": "partially_imported" if pending_issue_count else "imported",
-        "imported_count": imported,
-        "inserted_count": inserted,
-        "updated_count": updated,
-        "total_imported_count": previous_imported + imported,
-        "idempotent": False,
-        "pending_issue_count": pending_issue_count,
-        "superseded_issue_count": superseded_issue_count,
+    return {
+        "batch_id": batch_id, "status": status, "imported_count": imported,
+        "total_imported_count": imported, "inserted_count": len(new_rows), "updated_count": len(updates),
+        "pending_issue_count": pending, "superseded_issue_count": superseded_issue_count,
+        "removed_from_current_count": removed_from_current, "idempotent": False,
     }
-    await record_admin_audit(
-        user,
-        "registry.household_import.confirm",
-        target_type="registry_source_batch",
-        target_name=str(batch_id),
-        detail={
-            "imported_count": imported,
-            "pending_issue_count": pending_issue_count,
-            "superseded_issue_count": superseded_issue_count,
-        },
-        **(request_audit_fields(request) if request is not None else {}),
-    )
-    return result
+
+
+class HouseholdSnapshotConfirmation(BaseModel):
+    replace_current: Literal[True]
 
 
 @router.post("/imports/households/{batch_id}/confirm")
 async def start_household_import(
     batch_id: int,
+    data: HouseholdSnapshotConfirmation,
     request: Request,
     user: dict = Depends(require_permission(REGISTRY_IMPORT_MANAGE)),
     conn=Depends(get_registry_db),
@@ -2937,7 +2631,7 @@ async def start_household_import(
             candidate_row = await cur.fetchone()
             candidate_count = int(candidate_row[0] or 0) if candidate_row else 0
             await cur.execute(
-                "UPDATE registry_source_batches SET confirm_status='queued',confirm_phase='queued',"
+                "UPDATE registry_source_batches SET household_replace_confirmed=1,confirm_status='queued',confirm_phase='queued',"
                 "confirm_requested_by=%s,confirm_processed_count=0,confirm_total_count=%s,"
                 "confirm_error_code='',confirm_error_message='',confirm_result_json=NULL,"
                 "confirm_started_at=NULL,confirm_finished_at=NULL,confirm_updated_at=UTC_TIMESTAMP() "
@@ -3188,6 +2882,10 @@ async def _registry_import_issue_search_result(
             "(source_type<>'certificate' OR batch_id=(SELECT MAX(id) FROM registry_source_batches "
             "WHERE source_type='certificate' AND (certificate_full_snapshot=1 "
             "OR status IN ('imported','partially_imported'))))"
+        )
+        where.append(
+            "(source_type<>'household' OR batch_id IS NULL OR EXISTS (SELECT 1 FROM registry_source_batches hb "
+            "WHERE hb.id=registry_import_issues.batch_id AND hb.status IN ('imported','partially_imported')))"
         )
     if data.issue_type:
         where.append("issue_type=%s")

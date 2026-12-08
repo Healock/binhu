@@ -340,7 +340,7 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
       ...(job.confirm_status === 'completed' ? result : {}),
     } : previous)
     if (announce && job.confirm_status === 'completed') {
-      message.success(`户号表确认完成：新增 ${Number(result.inserted_count || 0)} 条、更新 ${Number(result.updated_count || 0)} 条；当前批次 ${Number(result.pending_issue_count || 0)} 条需核查，旧批次 ${Number(result.superseded_issue_count || 0)} 条已由本次全量数据替代`)
+      message.success(`户号表确认完成：新增 ${Number(result.inserted_count || 0)} 条、更新 ${Number(result.updated_count || 0)} 条，退出当前清单 ${Number(result.removed_from_current_count || 0)} 条；当前批次 ${Number(result.pending_issue_count || 0)} 条需核查，旧批次 ${Number(result.superseded_issue_count || 0)} 条已由本次全量数据替代`)
     }
     if (announce && job.confirm_status === 'failed') {
       message.error(job.error_message || '户号表确认失败，请重新确认')
@@ -1190,9 +1190,20 @@ export default function RegistryManagement({ importCenterMode = false }: { impor
     {canReview && tab === 'imports' && <>
       <Button type="primary" onClick={() => void previewImport()} loading={importing} disabled={!importFile}>预览户号表</Button>
       {certificateRunActive && <Button loading disabled>{certificatePhaseLabel}</Button>}
-      {(importPreview?.status === 'preview' || (importPreview?.source_type === 'household' && importPreview.status === 'partially_imported')) && <Button onClick={() => void confirmImport()} loading={importing || householdConfirmActive} disabled={householdConfirmActive}>
-        {importPreview.source_type === 'certificate' ? '确认挂载告知书' : importPreview.status === 'partially_imported' ? '继续导入正常数据' : '确认导入正常数据'}
-      </Button>}
+      {importPreview?.source_type === 'certificate' && importPreview.status === 'preview' && (
+        <Button onClick={() => void confirmImport()} loading={importing}>确认挂载告知书</Button>
+      )}
+      {importPreview?.source_type === 'household' && ['preview', 'partially_imported'].includes(importPreview.status) && (
+        <Popconfirm
+          title="用本批全量户号表替换当前清单？"
+          description="请确认文件覆盖完整范围。未纳入本批的旧户号将退出当前清单，历史档案保留。"
+          okText="确认替换"
+          onConfirm={() => confirmImport()}
+          disabled={householdConfirmActive}
+        >
+          <Button loading={importing || householdConfirmActive} disabled={householdConfirmActive}>替换当前户号表</Button>
+        </Popconfirm>
+      )}
     </>}
   </>
 
