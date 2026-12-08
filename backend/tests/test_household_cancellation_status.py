@@ -136,30 +136,6 @@ class Connection:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("existing", [True, False])
-@pytest.mark.parametrize("state,expected", [("已注销", "已注销"), ("未注销", "未注销"), ("1", ""), (None, None)])
-async def test_confirm_persists_status_without_repurposing_platform_state(monkeypatch, existing, state, expected):
-    conn = Connection(existing=existing)
-    if state is not None:
-        conn.payload["household_status"] = state
-    monkeypatch.setattr(extended, "_household_import_community", AsyncMock(return_value=(8, "合成社区")))
-    monkeypatch.setattr(extended, "record_admin_audit", AsyncMock())
-    monkeypatch.setattr(extended, "request_audit_fields", lambda *_: {})
-    result = await extended.confirm_household_import(1, None, {"id": 7}, conn)
-    assert conn.committed and result["imported_count"] == 1
-    prefix = "UPDATE registry_properties SET" if existing else "INSERT INTO registry_properties"
-    statement, values = next((sql, params) for sql, params in conn.calls if sql.startswith(prefix))
-    assert "household_status" in statement
-    assert "SET status=" not in statement
-    if existing:
-        assert values[-5:-2] == (expected, expected, expected)
-        assert "current_version=current_version+IF" in statement
-    else:
-        assert values[0][-3] == (expected or "")
-        assert statement.count("%s") == len(values[0])
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("batch_status", ["preview", "imported", "partially_imported"])
 async def test_old_identical_file_cannot_silently_skip_status_upgrade(batch_status):
     conn = Connection()

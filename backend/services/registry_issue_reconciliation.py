@@ -299,7 +299,9 @@ async def reconcile_household_community_issues(
             await cur.execute(
                 "SELECT id, batch_id, source_ref, payload_json FROM registry_import_issues "
                 "WHERE status='pending' AND source_type='household' "
-                "AND issue_type=%s",
+                "AND issue_type=%s AND EXISTS (SELECT 1 FROM registry_source_batches hb "
+                "WHERE hb.id=registry_import_issues.batch_id AND hb.household_replace_confirmed=0 "
+                "AND hb.status IN ('imported','partially_imported'))",
                 (ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED,),
             )
             candidates = await cur.fetchall()

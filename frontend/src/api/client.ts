@@ -5232,7 +5232,7 @@ export const registryApi = {
     })).data as HouseholdImportPreview
   },
   async confirmHouseholdImport(batchId: number) {
-    return (await api.post(`/registry/imports/households/${batchId}/confirm`, {}, {
+    return (await api.post(`/registry/imports/households/${batchId}/confirm`, { replace_current: true }, {
       ...activeRequest,
       timeout: 30_000,
     })).data as HouseholdImportJob

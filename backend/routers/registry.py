@@ -463,7 +463,7 @@ async def _property_search_result(
 
     where: list[str] = []
     params: list[object] = []
-    where.append(identity_predicate)
+    where.extend((identity_predicate, "property.household_snapshot_missing=0"))
     params.extend(identity_params)
     if allowed is not None:
         if not allowed:

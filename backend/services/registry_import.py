@@ -476,5 +476,77 @@ def classify_household_file_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
+
+def classify_household_snapshot_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Choose one row per registration within this snapshot, independent of old archives."""
+    groups = defaultdict(list)
+    for row in rows:
+        row.pop("import_skip", None)
+        row.pop("import_duplicate_of", None)
+        raw_type = normalize_text(row.get("housing_type"))
+        row["housing_type"] = normalize_housing_type(raw_type)
+        if row["housing_type"] != raw_type:
+            row.setdefault("source_housing_type", raw_type)
+        number = normalize_text(row.get("house_no"))
+        key = normalize_address(row.get("address"))
+        groups[(normalize_community(row.get("community")), bool(number), number or key)].append(row)
+    normal, issues = [], []
+    duplicate_groups = duplicate_rows = 0
+    for (_, numbered, _), group in groups.items():
+        def signature(row):
+            return (
+                normalize_address(row.get("address")),
+                normalize_housing_type(row.get("housing_type")),
+                *(normalize_text(row.get(field)) for field in (
+                    "residence_type", "landlord", "resident_count", "household_status",
+                )),
+            )
+
+        signatures = {signature(row) for row in group}
+        timestamps = [_source_datetime(row.get("updated_at")) for row in group]
+        dated = [(stamp, index) for index, stamp in enumerate(timestamps) if stamp is not None]
+        winner = group[max(dated)[1]] if dated else group[0]
+        reason = ""
+        issue_type = ISSUE_HOUSEHOLD_DUPLICATE
+        if len(signatures) > 1:
+            if numbered and all(timestamps):
+                latest = max(timestamps)
+                latest_rows = [row for row, stamp in zip(group, timestamps) if stamp == latest]
+                if len({signature(row) for row in latest_rows}) == 1:
+                    winner = latest_rows[0]
+                else:
+                    reason = "同社区同户号的最新来源记录内容不一致，需核对户号表"
+            else:
+                reason = "同一登记的来源内容不一致，且缺少可判定版本的更新时间"
+        if len(group) > 1:
+            duplicate_groups += 1
+        if not reason and (not normalize_address(winner.get("address")) or not normalize_text(winner.get("community"))):
+            issue_type = ISSUE_HOUSEHOLD_COMMUNITY_UNRESOLVED
+            reason = "户号表缺少有效社区或地址，请检查来源"
+        if not reason and not normalize_housing_type(winner.get("housing_type")):
+            issue_type = ISSUE_HOUSEHOLD_MISSING_TYPE
+            reason = "住房类型为空，请检查来源"
+        if reason:
+            for row in group:
+                issues.append({
+                    "issue_type": issue_type,
+                    "entity_key": normalize_address(row.get("address")) or str(row.get("source_row") or ""),
+                    "source_ref": str(row.get("source_row") or ""),
+                    "payload": row, "reason": reason,
+                })
+            continue
+        normal.append(winner)
+        for row in group:
+            if row is not winner:
+                row["import_skip"] = "superseded_household_snapshot"
+                row["import_duplicate_of"] = winner.get("import_source_ref")
+                duplicate_rows += 1
+    return {
+        "rows": rows, "normal_rows": normal, "issues": issues,
+        "normal_count": len(normal), "issue_count": len(issues),
+        "duplicate_groups": duplicate_groups, "duplicate_row_count": duplicate_rows,
+        "other_type_count": sum(row.get("housing_type") not in {"个人出租", "单位出租", "自购房屋"} for row in normal),
+    }
+
 def issue_type_label(issue_type: str) -> str:
     return ISSUE_LABELS.get(issue_type, issue_type)

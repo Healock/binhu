@@ -7,6 +7,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from fastapi import HTTPException
+
 from database import db_manager
 
 
@@ -117,13 +119,15 @@ async def _run_household_import_job(batch_id: int, user_id: int) -> None:
         )
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except Exception as exc:
+        # Confirmation uses fixed operator-facing errors for invalid batches.
+        rejected = isinstance(exc, HTTPException) and exc.status_code in {409, 422}
         await _update_job(
             batch_id,
             confirm_status="failed",
             confirm_phase="finished",
-            confirm_error_code="confirm_failed",
-            confirm_error_message="户号表确认任务失败，请重新确认或联系管理员",
+            confirm_error_code="snapshot_rejected" if rejected else "confirm_failed",
+            confirm_error_message=exc.detail if rejected else "户号表确认任务失败，请重新确认或联系管理员",
             confirm_finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
 
