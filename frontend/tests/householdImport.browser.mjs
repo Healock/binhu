@@ -40,7 +40,7 @@ try {
           files: [{ file_name: '居住房屋全量_标准.xlsx', sha256: '0'.repeat(64), total_count: 10 }] })
       }
       if (url.pathname.endsWith('/households/123/confirm')) {
-        confirms.push(url.pathname)
+        confirms.push(route.request().postDataJSON())
         return send({
           batch_id: 123,
           status: 'preview',
@@ -70,10 +70,13 @@ try {
     assert.equal(confirms.length, 0, 'preview must not confirm')
     mkdirSync('artifacts/household-import', { recursive: true })
     await page.screenshot({ path: `artifacts/household-import/${width}-${dark ? 'dark' : 'light'}.png`, fullPage: true })
-    await page.getByRole('button', { name: '确认导入正常数据', exact: true }).click()
+    await page.getByRole('button', { name: '替换当前户号表', exact: true }).click()
+    await page.getByText('用本批全量户号表替换当前清单？', { exact: true }).waitFor()
+    assert.equal(confirms.length, 0, 'opening confirmation must not publish the snapshot')
+    await page.getByRole('button', { name: '确认替换', exact: true }).click()
     await page.getByText('本批数据已导入，相同文件不会重复写入。', { exact: false }).waitFor()
     await page.getByText('本次新增：10', { exact: true }).waitFor()
-    assert.equal(confirms.length, 1, 'single file confirm uses one batch')
+    assert.deepEqual(confirms, [{ replace_current: true }], 'one batch explicitly confirms full replacement')
     assert.deepEqual(errors, [])
     await page.close()
   }
