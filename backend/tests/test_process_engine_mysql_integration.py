@@ -21,7 +21,7 @@ os.environ.setdefault("ENCRYPTION_KEY", "test-encryption-key")
 from config import settings
 from database import DomainRoutingCursor
 from services.domain_schema import ensure_workflow_schema
-from services.process_engine import ProcessEngine, POSITION_ORDER_CONFIG
+from services.process_engine import ProcessEngine, ProcessValidationError, POSITION_ORDER_CONFIG
 from services.process_definition_loader import load_process_bundle
 
 
@@ -455,6 +455,8 @@ async def test_mysql_drinking_report_json_loads_idempotently_and_completes_after
 
         bundle_path = Path(__file__).resolve().parents[1] / "process_definitions" / "drinking_report.json"
         bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+        # Model the already published schema in a deployed environment.
+        next(field for field in bundle["form"]["schema"]["fields"] if field["key"] == "family_phone").pop("digits_only")
         async with workflow_pool.acquire() as conn:
             await conn.begin()
             async with conn.cursor() as cur:
@@ -471,18 +473,24 @@ async def test_mysql_drinking_report_json_loads_idempotently_and_completes_after
             await conn.begin()
             async with conn.cursor() as cur:
                 engine = ProcessEngine(cur)
+                report_data = {
+                    "drinking_at": "2026-10-25",
+                    "drinking_place": "合成地点",
+                    "reason": "家庭聚会",
+                    "travel_method": "公共交通",
+                    "family_phone": "00000000000",
+                    "unit_position_detail": "测试岗位",
+                }
+                with pytest.raises(ProcessValidationError, match="家属电话只能填写数字"):
+                    await engine.start(
+                        process_version_id=first["process_version_id"], requester_user_id=fixture_user_id,
+                        title="饮酒报备集成测试", form_data={**report_data, "family_phone": "abc"},
+                    )
                 instance = await engine.start(
                     process_version_id=first["process_version_id"],
                     requester_user_id=fixture_user_id,
                     title="饮酒报备集成测试",
-                    form_data={
-                        "drinking_at": "2026-10-25",
-                        "drinking_place": "合成地点",
-                        "reason": "家庭聚会",
-                        "travel_method": "公共交通",
-                        "family_phone": "13800000000",
-                        "unit_position_detail": "测试岗位",
-                    },
+                    form_data=report_data,
                 )
                 instance_id = instance["id"]
                 await cur.execute("SELECT status,assignees FROM process_tasks WHERE instance_id=%s", (instance_id,))
@@ -510,6 +518,11 @@ async def test_mysql_drinking_report_json_loads_idempotently_and_completes_after
                 assert denied.value.status_code == 403
                 rejected = await engine.decide(task_id=task_id, actor_user_id=manager_user_id, decision="reject", note="请补充说明")
                 assert rejected["status"] == "returned"
+                with pytest.raises(ProcessValidationError, match="家属电话只能填写数字"):
+                    await engine.resubmit(
+                        instance_id=instance_id, requester_user_id=fixture_user_id,
+                        form_data={**snapshot, "family_phone": "abc"},
+                    )
                 resubmitted = await engine.resubmit(
                     instance_id=instance_id,
                     requester_user_id=fixture_user_id,
