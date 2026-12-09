@@ -40,6 +40,29 @@ on:
         type: choice
         options: [backfill, measure, activate, deactivate]
         default: measure
+  workflow_call:
+    inputs:
+      run_id:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+      artifact_id:
+        required: true
+        type: string
+      dev_acceptance_run_id:
+        required: true
+        type: string
+    secrets:
+      BINHU_STAGING_APP_SSH_KEY:
+        required: true
+      BINHU_STAGING_KNOWN_HOSTS:
+        required: true
+      BINHU_STAGING_HOST:
+        required: true
+      BINHU_STAGING_PORT:
+        required: true
 
 permissions:
   contents: read
@@ -52,6 +75,7 @@ concurrency:
 jobs:
   promote:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     environment: staging
     steps:
       - uses: actions/checkout@v4
@@ -59,7 +83,7 @@ jobs:
           fetch-depth: 0
       - name: Validate fixed inputs
         env:
-          ACTION: ${{ inputs.action }}
+          ACTION: ${{ inputs.action || 'release' }}
           RUN_ID: ${{ inputs.run_id }}
           COMMIT: ${{ inputs.commit }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
@@ -69,21 +93,25 @@ jobs:
           READ_MODEL_PHASE: ${{ inputs.read_model_phase }}
         run: |
           set -euo pipefail
+          if [[ "$ACTION" == release ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+          fi
           case "$ACTION" in
-            prepare) [[ "$RUN_ID" =~ ^staging-app-[0-9a-f]{16}$ && "$COMMIT" =~ ^[0-9a-f]{40}$ && "$ARTIFACT_ID" =~ ^[0-9a-f]{64}$ && "$DEV_RUN" =~ ^dev-update-[0-9a-f]{16}$ ]]; git fetch --no-tags origin main; test "$COMMIT" = "$(git rev-parse origin/main)" ;;
+            prepare|release) [[ "$RUN_ID" =~ ^staging-app-[0-9a-f]{16}$ && "$COMMIT" =~ ^[0-9a-f]{40}$ && "$ARTIFACT_ID" =~ ^[0-9a-f]{64}$ && "$DEV_RUN" =~ ^dev-update-[0-9a-f]{16}$ ]]; git fetch --no-tags origin main; test "$COMMIT" = "$(git rev-parse origin/main)" ;;
             task-read-model) [[ "$RUN_ID" =~ ^staging-app-[0-9a-f]{16}$ && "$ARTIFACT_ID" =~ ^[0-9a-f]{64}$ && "$PIPELINE_RUN" =~ ^STG-[0-9]{8}-[0-9]{2}$ && "$READ_MODEL_PHASE" =~ ^(backfill|measure|activate|deactivate)$ ]] ;;
             reconcile|measure|apply) [[ "$RUN_ID" =~ ^staging-app-[0-9a-f]{16}$ && "$ARTIFACT_ID" =~ ^[0-9a-f]{64}$ ]] ;;
             accept) [[ "$RUN_ID" =~ ^staging-app-[0-9a-f]{16}$ && "$ARTIFACT_ID" =~ ^[0-9a-f]{64}$ && "$DEV_RUN" =~ ^dev-update-[0-9a-f]{16}$ ]] ;;
             migrate) [[ "$ARTIFACT_ID" =~ ^[0-9a-f]{64}$ && "$RUN_ID" =~ ^staging-migrate-[0-9a-f]{16}$ && "$MIGRATION_PHASE" =~ ^(measure|apply|verify)$ ]] ;;
+            *) exit 64 ;;
           esac
       - name: Require successful main CI for candidate
-        if: inputs.action == 'prepare'
+        if: inputs.action == 'prepare' || inputs.action == ''
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ inputs.commit }}
         run: |
           set -euo pipefail
-          gh run list --workflow ci.yml --commit "$COMMIT" --json headSha,status,conclusion --limit 100 > "$RUNNER_TEMP/main-ci-runs.json"
+          gh run list --workflow ci.yml --commit "$COMMIT" --branch main --event push --json headSha,status,conclusion --limit 100 > "$RUNNER_TEMP/main-ci-runs.json"
           python - "$RUNNER_TEMP/main-ci-runs.json" "$COMMIT" <<'PY'
           import json, pathlib, sys
           runs = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -103,7 +131,7 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/staging-app ~/.ssh/known_hosts
       - name: Build exact immutable artifact
-        if: inputs.action == 'prepare'
+        if: inputs.action == 'prepare' || inputs.action == ''
         env:
           COMMIT: ${{ inputs.commit }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
@@ -122,7 +150,7 @@ jobs:
         env:
           HOST: ${{ secrets.BINHU_STAGING_HOST }}
           PORT: ${{ secrets.BINHU_STAGING_PORT }}
-          ACTION: ${{ inputs.action }}
+          ACTION: ${{ inputs.action || 'release' }}
           RUN_ID: ${{ inputs.run_id }}
           COMMIT: ${{ inputs.commit }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
@@ -142,4 +170,14 @@ jobs:
             accept) "${ssh_command[@]}" "accept $RUN_ID $ARTIFACT_ID $DEV_RUN" ;;
             task-read-model) "${ssh_command[@]}" "task-read-model $RUN_ID $ARTIFACT_ID $PIPELINE_RUN $READ_MODEL_PHASE" ;;
             migrate) "${ssh_command[@]}" "migrate $RUN_ID $ARTIFACT_ID $MIGRATION_PHASE" ;;
+            release)
+              version="$(git show "${COMMIT}:VERSION" | tr -d '\r\n')"
+              "${ssh_command[@]}" "prepare $RUN_ID $COMMIT $version $ARTIFACT_ID $DEV_RUN" < "$RUNNER_TEMP/artifact.tar.gz"
+              for phase in measure apply; do
+                echo "Staging $phase ($RUN_ID)"
+                "${ssh_command[@]}" "$phase $RUN_ID $ARTIFACT_ID"
+              done
+              echo "Staging accept ($RUN_ID)"
+              "${ssh_command[@]}" "accept $RUN_ID $ARTIFACT_ID $DEV_RUN" ;;
+            *) exit 64 ;;
           esac
