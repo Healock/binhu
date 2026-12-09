@@ -810,6 +810,8 @@ async def get_online_overview(
     community: str | list[str] | None = None,
     inspector: str | None = None,
     parser_types_override: list[str] | None = None,
+    *,
+    partial_history_targets: list[tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
     """返回跟随业务类型和日期区间变化的在线数据概览。"""
     if start_date > end_date:
@@ -870,15 +872,21 @@ async def get_online_overview(
         "external_overlay": {"available": False},
     }
     from services.txdocs_statistics_monitor import get_txdocs_business_overlay
+    partial_options = (
+        {"partial_history_targets": partial_history_targets}
+        if parser_type == SUMMARY_TYPE and partial_history_targets else {}
+    )
     external = await get_txdocs_business_overlay(
-        start_date, end_date, parser_types, communities, inspector
+        start_date, end_date, parser_types, communities, inspector, **partial_options,
     )
     if external["available"]:
         for key in (
             "total_tasks", "carryover_tasks", "new_tasks",
             "changed_tasks", "pending_tasks", "completed_tasks",
         ):
-            result[key] += int(external[key])
+            # The partial total describes the external period only. Do not
+            # combine it with local tasks from the full requested window.
+            result[key] = int(external[key]) + (0 if external.get("history_coverage") else result[key])
         result["completion_rate"] = _ratio(
             result["completed_tasks"], result["total_tasks"]
         )
