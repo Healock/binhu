@@ -182,3 +182,39 @@ async def test_external_overlay_can_render_when_local_report_is_empty():
     assert actual["community"]["data"][0]["数据总数"] == 2
     rows = {row["姓名"]: row for row in actual["inspector"]["data"]}
     assert set(rows) == {"测试人员甲", "测试人员乙"}
+
+
+@pytest.mark.asyncio
+async def test_partial_summary_excludes_full_range_local_rows_and_attendance():
+    coverage = {"start_date": "2026-11-14", "end_date": "2026-11-30"}
+    overlay = {**_overlay_payload(), "history_complete": False, "history_coverage": coverage}
+    result = {
+        "exists": True,
+        "scope_message": "测试社区范围",
+        "attendance": {"complete": True},
+        "community": {"columns": ["社区", "数据总数", "在岗人日"], "data": [
+            {"社区": "社区一", "数据总数": 99, "在岗人日": 100},
+        ]},
+    }
+    read_overlay = AsyncMock(return_value=overlay)
+    workload = AsyncMock()
+    targets = [(1, "全链条")]
+    with (
+        patch.object(stats, "get_txdocs_business_overlay", new=read_overlay),
+        patch.object(stats, "load_effective_workload_by_community", new=workload),
+    ):
+        actual = await stats._overlay_external_report(
+            result, start_date="2026-11-01", end_date="2026-11-30", parser_type="总汇总表",
+            communities=["社区一"], summary_types=["全链条"], partial_history_targets=targets,
+        )
+
+    assert actual["exists"] is True
+    assert actual["external_overlay"]["history_coverage"] == coverage
+    assert actual["scope_message"] == "测试社区范围"
+    assert actual["community"]["data"][0]["数据总数"] == 2
+    assert "在岗人日" not in actual["community"]["columns"]
+    assert "每日人均核查数" not in actual["community"]["columns"]
+    assert "attendance" not in actual
+    assert "inspector" not in actual
+    workload.assert_not_awaited()
+    assert read_overlay.await_args.kwargs == {"partial_history_targets": targets}

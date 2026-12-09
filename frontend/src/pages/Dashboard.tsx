@@ -32,6 +32,7 @@ import {
   getReportTypes,
   recordXlsxExport,
   type OnlineDataOverview,
+  type ExternalHistoryStatus,
   type OnlineOverviewCategory,
   type OnlineOverviewDetailItem,
   type TxDocsDailyCommunitySnapshot,
@@ -280,6 +281,10 @@ export default function Dashboard() {
 
   const isImplemented = implemented.includes(reportType)
   const isSummary = reportType === '总汇总表'
+  const reportExternalHistory = report.external_overlay as ExternalHistoryStatus | undefined
+  const reportExternalCoverage = reportExternalHistory?.history_coverage
+  const overviewExternalHistory = overview?.external_overlay
+  const overviewExternalCoverage = overviewExternalHistory?.history_coverage
   const isRange = startDate !== endDate
   const rangeInfo = report.range
   const inspectorTable = report.inspector || { columns: [], data: [] }
@@ -318,15 +323,24 @@ export default function Dashboard() {
         inspector_rows: visibleInspectorRows.length,
         community_rows: visibleCommunityRows.length,
       })
+      const coverage = reportExternalCoverage
       const saved = await exportSummaryWorkbook({
-        fileName: `在线数据汇总_${reportType}_${startDate}_至_${endDate}`,
+        fileName: coverage
+          ? `在线数据汇总_${reportType}_外部部分数据_${coverage.start_date}_至_${coverage.end_date}`
+          : `在线数据汇总_${reportType}_${startDate}_至_${endDate}`,
+        notes: coverage ? [
+          { 项目: '统计口径', 内容: '部分数据，仅含新版外部快照' },
+          { 项目: '所选日期', 内容: `${startDate} 至 ${endDate}` },
+          { 项目: '实际统计日期', 内容: `${coverage.start_date} 至 ${coverage.end_date}` },
+          { 项目: '未纳入', 内容: '无法按任务核算的日期、本地任务及出勤指标' },
+        ] : undefined,
         tables: [
-          {
+          ...(coverage ? [] : [{
             sheet: '网格员汇总',
             columns: inspectorColumns,
             rows: visibleInspectorRows,
             total: buildReportTableTotal(inspectorColumns, visibleInspectorRows),
-          },
+          }]),
           {
             sheet: '社区汇总',
             columns: communityColumns,
@@ -475,7 +489,9 @@ export default function Dashboard() {
       {isImplemented && (
         <Panel
           title="在线数据概览"
-          description={`${reportType}，${startDate} 至 ${endDate}`}
+          description={overviewExternalCoverage
+            ? `${reportType}：外部部分数据（${overviewExternalCoverage.start_date} 至 ${overviewExternalCoverage.end_date}）`
+            : `${reportType}，${startDate} 至 ${endDate}`}
           help={isRange
             ? '同一任务在所选区间只计一次，按区间结束时的状态归类。'
             : '单日汇总包含结转、当天新增和变更的任务。'}
@@ -490,15 +506,17 @@ export default function Dashboard() {
           )}
           <DataOverview
             loading={overviewLoading}
-            rangeTitle="可用汇总日期"
-            rangeValue={availableRange}
+            rangeTitle={overviewExternalCoverage ? '实际统计日期' : '可用汇总日期'}
+            rangeValue={overviewExternalCoverage
+              ? `${overviewExternalCoverage.start_date} 至 ${overviewExternalCoverage.end_date}`
+              : availableRange}
             metrics={[
-              { key: 'total', title: '任务总数', value: overview?.total_tasks || 0, suffix: '条', help: '所选区间内同一业务任务去重后的数量' },
-              { key: 'carryover', title: '结转数据', value: overview?.carryover_tasks || 0, suffix: '条', help: '进入所选区间时已经存在、尚未完成的任务；点击查看明细', valueStyle: { color: '#d97706' }, onClick: () => void loadOverviewDetails('carryover') },
-              { key: 'new', title: '新下发数据', value: overview?.new_tasks || 0, suffix: '条', help: '任务首次进入区间时，前一张快照中还不存在；点击查看明细', valueStyle: { color: '#1d4ed8' }, onClick: () => void loadOverviewDetails('new') },
-              { key: 'changed', title: '已有任务变化', value: overview?.changed_tasks || 0, suffix: '条', help: '前一张快照中已经存在，但发生了有效业务变化；点击查看明细', onClick: () => void loadOverviewDetails('changed') },
-              { key: 'pending', title: '待完成', value: overview?.pending_tasks || 0, suffix: '条', help: '区间最终状态尚未完成；点击查看明细', valueStyle: { color: '#dc2626' }, onClick: () => void loadOverviewDetails('pending') },
-              { key: 'completed', title: '已完成', value: overview?.completed_tasks || 0, suffix: '条', help: `完成率 ${((overview?.completion_rate || 0) * 100).toFixed(1)}%；点击查看明细`, valueStyle: { color: '#047857' }, onClick: () => void loadOverviewDetails('completed') },
+              { key: 'total', title: '任务总数', value: overview?.total_tasks || 0, suffix: '条', help: '实际统计区间内同一业务任务去重后的数量' },
+              { key: 'carryover', title: '结转数据', value: overview?.carryover_tasks || 0, suffix: '条', help: '进入统计区间时已经存在、尚未完成的任务', valueStyle: { color: '#d97706' }, onClick: overviewExternalCoverage ? undefined : () => void loadOverviewDetails('carryover') },
+              { key: 'new', title: '新下发数据', value: overview?.new_tasks || 0, suffix: '条', help: '任务首次进入区间时，前一张快照中还不存在', valueStyle: { color: '#1d4ed8' }, onClick: overviewExternalCoverage ? undefined : () => void loadOverviewDetails('new') },
+              { key: 'changed', title: '已有任务变化', value: overview?.changed_tasks || 0, suffix: '条', help: '前一张快照中已经存在，但发生了有效业务变化', onClick: overviewExternalCoverage ? undefined : () => void loadOverviewDetails('changed') },
+              { key: 'pending', title: '待完成', value: overview?.pending_tasks || 0, suffix: '条', help: '区间最终状态尚未完成', valueStyle: { color: '#dc2626' }, onClick: overviewExternalCoverage ? undefined : () => void loadOverviewDetails('pending') },
+              { key: 'completed', title: '已完成', value: overview?.completed_tasks || 0, suffix: '条', help: `完成率 ${((overview?.completion_rate || 0) * 100).toFixed(1)}%`, valueStyle: { color: '#047857' }, onClick: overviewExternalCoverage ? undefined : () => void loadOverviewDetails('completed') },
             ]}
           />
         </Panel>
@@ -564,7 +582,7 @@ export default function Dashboard() {
       )}
 
       <Drawer
-        open={Boolean(detailCategory)}
+        open={Boolean(detailCategory) && !overviewExternalCoverage}
         onClose={() => setDetailCategory(null)}
         width="min(920px, 100vw)"
         title={`${detailLabel || '概览'}明细，${startDate} 至 ${endDate}`}
@@ -702,6 +720,7 @@ export default function Dashboard() {
               size="large"
               icon={<DownloadOutlined />}
               loading={exporting}
+              disabled={overviewLoading}
               onClick={handleExport}
               className="w-full md:w-auto"
             >
@@ -721,6 +740,18 @@ export default function Dashboard() {
         </div>
       </section>
 
+      {reportExternalHistory?.history_complete === false && (
+        <Alert
+          type="warning"
+          showIcon
+          message={reportExternalCoverage
+            ? `外部部分数据：${reportExternalCoverage.start_date} 至 ${reportExternalCoverage.end_date}`
+            : '所选区间无法统计外部任务'}
+          description={reportExternalCoverage
+            ? '仅统计上述日期内新版快照实际观察到的外部任务。其余日期没有计入，也没有按零条计算。'
+            : '旧版快照只保存了汇总数字，缺少逐任务记录。可缩短日期范围，查看有新版快照的区间。'}
+        />
+      )}
       {report.scope_message && (
         <Alert type="info" showIcon message={report.scope_message} />
       )}
@@ -746,26 +777,28 @@ export default function Dashboard() {
       ) : (
         <>
           <div className="dashboard-mobile-report-list grid gap-6">
-            <AppTable<Record<string, any>>
-              key={`inspector-${reportType}-${startDate}-${endDate}-${reportColumnMode}`}
-              columns={reportTableColumns(inspectorTable.columns, inspectorTable.data)}
-              dataSource={inspectorTable.data}
-              reportGrid
-              rowKey={row => row.id || `${row.社区}-${row.姓名}`}
-              summary={inspectorTable.summary
-                ? reportTableSummary(
-                    inspectorTable.columns,
-                  )
-                : undefined}
-              onChange={(_, __, ___, extra) => {
-                setVisibleInspectorRows([...extra.currentDataSource])
-              }}
-              title={currentRows => (
-                <h3 className="text-sm font-semibold text-gray-700">
-                  {inspectorTitle}（{currentRows.length} 人）
-                </h3>
-              )}
-            />
+            {!reportExternalCoverage && (
+              <AppTable<Record<string, any>>
+                key={`inspector-${reportType}-${startDate}-${endDate}-${reportColumnMode}`}
+                columns={reportTableColumns(inspectorTable.columns, inspectorTable.data)}
+                dataSource={inspectorTable.data}
+                reportGrid
+                rowKey={row => row.id || `${row.社区}-${row.姓名}`}
+                summary={inspectorTable.summary
+                  ? reportTableSummary(
+                      inspectorTable.columns,
+                    )
+                  : undefined}
+                onChange={(_, __, ___, extra) => {
+                  setVisibleInspectorRows([...extra.currentDataSource])
+                }}
+                title={currentRows => (
+                  <h3 className="text-sm font-semibold text-gray-700">
+                    {inspectorTitle}（{currentRows.length} 人）
+                  </h3>
+                )}
+              />
+            )}
 
             <AppTable<Record<string, any>>
               key={`community-${reportType}-${startDate}-${endDate}-${reportColumnMode}`}

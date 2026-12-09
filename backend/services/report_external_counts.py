@@ -5,13 +5,16 @@ from services.report_range import COMMUNITY_COLUMNS, INSPECTOR_COLUMNS
 
 
 def merge_external_report_counts(result: dict, overlay: dict, *, parser_type: str) -> dict:
-    if not overlay.get("available") or not isinstance(result, dict):
+    if not isinstance(result, dict):
         return result
+    if not overlay.get("available"):
+        return {**result, "external_overlay": overlay} if overlay.get("history_complete") is False else result
 
     # A date may have no local ledger yet while an external snapshot already
     # exists.  Build empty compatible tables so the same report endpoint can
     # still show the read-only overlay instead of returning an empty report.
-    if not result.get("exists"):
+    partial = bool(overlay.get("history_coverage"))
+    if partial or not result.get("exists"):
         community_columns = (
             SUMMARY_OUTPUT_COLS
             if parser_type == "总汇总表"
@@ -22,12 +25,19 @@ def merge_external_report_counts(result: dict, overlay: dict, *, parser_type: st
             if parser_type == "总汇总表"
             else INSPECTOR_COLUMNS
         )
+        if partial:
+            attendance_columns = {"网格员人数", "在岗人日", "每日人均核查数", "当日人均核查数"}
+            community_columns = [col for col in community_columns if col not in attendance_columns]
+            # Keep scope metadata, but discard full-period local rows and attendance.
+            result = {key: result[key] for key in ("scope_message",) if key in result}
         result = {
             **result,
             "exists": True,
             "community": {"columns": list(community_columns), "data": []},
-            "inspector": {"columns": list(inspector_columns), "data": []},
         }
+
+        if not partial:
+            result["inspector"] = {"columns": list(inspector_columns), "data": []}
 
     def external_counts(item: dict[str, int]) -> dict[str, int]:
         total = int(item.get("total", 0))

@@ -24,6 +24,43 @@ def variant(key: str, content: str, community: str = "社区甲") -> monitor.Mon
 
 
 class TxDocsStatisticsMonitorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_partial_window_uses_only_contiguous_common_snapshot_suffix(self):
+        class Cursor:
+            def __init__(self, dates):
+                self.dates = dates
+                self.query = None
+                self.params = None
+
+            async def execute(self, query, params):
+                self.query = query
+                self.params = params
+
+            async def fetchall(self):
+                return [(day,) for day in self.dates]
+
+        contiguous = Cursor(["2026-11-25", "2026-11-26", "2026-11-27"])
+        self.assertEqual(
+            await monitor._versioned_monitor_window(
+                contiguous, "2026-11-13", "2026-11-30", [(1, "全链条"), (4, "全链条")],
+            ),
+            ("2026-11-26", "2026-11-27"),
+        )
+
+        gap = Cursor(["2026-11-25", "2026-11-27", "2026-11-28"])
+        self.assertEqual(
+            await monitor._versioned_monitor_window(
+                gap, "2026-11-13", "2026-11-30", [(1, "全链条"), (4, "全链条")],
+            ),
+            ("2026-11-28", "2026-11-28"),
+        )
+
+        isolated = Cursor(["2026-11-25", "2026-11-27"])
+        self.assertIsNone(
+            await monitor._versioned_monitor_window(
+                isolated, "2026-11-13", "2026-11-30", [(1, "全链条"), (4, "全链条")],
+            )
+        )
+
     def test_monitoring_environment_is_production_only(self):
         with patch.object(monitor.settings, "APP_ENVIRONMENT", "production"):
             self.assertTrue(monitor.monitoring_environment_allowed())
@@ -429,7 +466,9 @@ class TxDocsStatisticsMonitorTests(unittest.IsolatedAsyncioTestCase):
 
                 async def fetchone(self):
                     row = self.cursor.fetchone()
-                    return (datetime.fromisoformat(row[0]),) if row and row[0] else row
+                    if row and len(row) == 1 and row[0]:
+                        return (datetime.fromisoformat(row[0]),)
+                    return row
 
             conn = Mock()
             conn.cursor.side_effect = Cursor
@@ -454,6 +493,32 @@ class TxDocsStatisticsMonitorTests(unittest.IsolatedAsyncioTestCase):
                     configured_source_ids=[3],
                 )
 
+                partial = await monitor.get_txdocs_business_overlay(
+                    "2026-11-01", "2026-11-30", [kind], ["测试社区"],
+                    partial_history_targets=[(1, kind), (4, kind)],
+                )
+                missing_target = await monitor.get_txdocs_business_overlay(
+                    "2026-11-01", "2026-11-30", [kind], ["测试社区"],
+                    partial_history_targets=[(1, kind), (4, kind), (5, kind)],
+                )
+
+        # Target 4's empty successful reads still establish valid coverage.
+        # It did not read after the 27th, so the window stops on that day.
+        self.assertTrue(partial["available"])
+        self.assertFalse(partial["history_complete"])
+        self.assertEqual(partial["history_coverage"], {
+            "start_date": "2026-11-27", "end_date": "2026-11-27",
+        })
+        self.assertEqual(partial["history_blocked_dates"], ["2026-11-26"])
+        self.assertEqual(partial["carryover_tasks"], 3)
+        self.assertEqual(partial["new_tasks"], 2)
+        self.assertEqual(partial["completed_tasks"], 1)
+        self.assertEqual(partial["total_tasks"], 5)
+        self.assertNotIn("assignees", next(iter(partial["communities"].values())))
+        self.assertFalse(missing_target["available"])
+        self.assertFalse(missing_target["history_complete"])
+        self.assertNotIn("history_coverage", missing_target)
+
         self.assertTrue(result["available"])
         self.assertEqual(result["total_tasks"], 5)
         self.assertEqual(result["carryover_tasks"], 3)
@@ -464,7 +529,7 @@ class TxDocsStatisticsMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["last_success_at"], "2026-11-29T12:00:00Z")
         self.assertEqual(one_day["total_tasks"], 50)
         self.assertFalse(past_legacy_only["available"])
-        self.assertEqual(pool.release.call_count, 3)
+        self.assertEqual(pool.release.call_count, 5)
 
     def test_first_snapshot_completed_state_requires_a_completion_transition(self):
         values = {

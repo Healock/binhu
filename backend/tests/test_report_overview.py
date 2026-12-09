@@ -576,6 +576,38 @@ class OnlineOverviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["available_end_date"], "2026-07-29")
         self.assertEqual(result["total_tasks"], 0)
 
+    async def test_partial_summary_overview_reports_external_counts_only(self):
+        targets = [(1, "全链条")]
+        external = {
+            "available": True,
+            "history_complete": False,
+            "history_coverage": {"start_date": "2026-11-14", "end_date": "2026-11-30"},
+            "total_tasks": 4, "carryover_tasks": 1, "new_tasks": 3,
+            "changed_tasks": 2, "pending_tasks": 3, "completed_tasks": 1,
+        }
+        overlay = AsyncMock(return_value=external)
+        local_metrics = {"total": 99, "carryover": 99, "new": 0, "changed": 0,
+                         "pending": 99, "completed": 0}
+        with (
+            patch.object(report_overview.db_manager, "get_pool", return_value=FakePool()),
+            patch.object(report_overview, "_load_available_range", new=AsyncMock(
+                return_value=(None, None, 0),
+            )),
+            patch.object(report_overview, "_load_runs", new=AsyncMock(return_value=[])),
+            patch.object(report_overview, "_aggregate_overview_task_metrics", return_value=local_metrics),
+            patch("services.txdocs_statistics_monitor.get_txdocs_business_overlay", new=overlay),
+        ):
+            result = await report_overview.get_online_overview(
+                "2026-11-01", "2026-11-30", "总汇总表",
+                parser_types_override=["全链条"], partial_history_targets=targets,
+            )
+
+        self.assertTrue(result["exists"])
+        self.assertEqual(result["total_tasks"], 4)
+        self.assertEqual(result["completion_rate"], 0.25)
+        self.assertEqual(result["external_overlay"]["history_coverage"], external["history_coverage"])
+        self.assertEqual(overlay.await_args.kwargs, {"partial_history_targets": targets})
+
     async def test_new_activity_uses_previous_snapshot_presence(self):
         cursor = NewKeyCursor()
         tasks = [
