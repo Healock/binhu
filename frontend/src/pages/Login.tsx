@@ -9,7 +9,6 @@ import { useAuth } from '../context/AuthContext'
 import { formatUTCTime, getMaintenanceStatus, type MaintenanceStatus } from '../api/client'
 import loginBlueGrid from '../assets/login/login-blue-grid.png'
 import loginSilkCity from '../assets/login/login-silk-city.png'
-import policeEmblem from '../assets/login/police-emblem.png'
 import {
   clearRememberedUsername,
   readRememberedUsername,
@@ -127,7 +126,6 @@ export default function Login() {
       <main className="login-form-panel">
         <div className="login-form-shell">
           <header className="login-product-brand">
-            <img src={policeEmblem} alt="中华人民共和国人民警察警徽" />
             <h1>智慧平台</h1>
           </header>
 
