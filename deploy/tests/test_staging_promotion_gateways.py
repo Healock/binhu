@@ -771,6 +771,15 @@ class StagingDataGatewayTests(unittest.TestCase):
         self.assertIn('tar -C "$package"', install)
         self.assertNotIn('/tmp/staging-app.pub', install)
 
+    def test_one_click_staging_builds_candidate_before_running_all_phases(self):
+        dev = (ROOT / '.github/workflows/promote-dev-application.yml').read_text(encoding='utf-8')
+        staging = (ROOT / '.github/workflows/promote-staging-application.yml').read_text(encoding='utf-8')
+        self.assertIn('promote-staging-application.yml\n    with:\n      release_chain: true', dev)
+        self.assertIn('release_chain:\n', staging.split('workflow_call:', 1)[1].split('permissions:', 1)[0])
+        self.assertIn("- name: Require successful main CI for candidate\n        if: inputs.action == 'prepare' || inputs.release_chain", staging)
+        self.assertIn("- name: Build exact immutable artifact\n        if: inputs.action == 'prepare' || inputs.release_chain", staging)
+        self.assertIn("ACTION: ${{ inputs.release_chain && 'release' || inputs.action }}", staging)
+
     def test_staging_candidate_does_not_require_gateway_revision_match(self):
         source = (ENVIRONMENTS / 'staging_application_gateway.py').read_text(encoding='utf-8')
         workflow = (ROOT / '.github/workflows/promote-staging-application.yml').read_text(encoding='utf-8')

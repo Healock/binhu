@@ -42,6 +42,10 @@ on:
         default: measure
   workflow_call:
     inputs:
+      release_chain:
+        description: Run all fixed Staging application phases in the release workflow
+        required: true
+        type: boolean
       run_id:
         required: true
         type: string
@@ -83,7 +87,7 @@ jobs:
           fetch-depth: 0
       - name: Validate fixed inputs
         env:
-          ACTION: ${{ inputs.action || 'release' }}
+          ACTION: ${{ inputs.release_chain && 'release' || inputs.action }}
           RUN_ID: ${{ inputs.run_id }}
           COMMIT: ${{ inputs.commit }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
@@ -105,7 +109,7 @@ jobs:
             *) exit 64 ;;
           esac
       - name: Require successful main CI for candidate
-        if: inputs.action == 'prepare' || inputs.action == ''
+        if: inputs.action == 'prepare' || inputs.release_chain
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ inputs.commit }}
@@ -131,7 +135,7 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/staging-app ~/.ssh/known_hosts
       - name: Build exact immutable artifact
-        if: inputs.action == 'prepare' || inputs.action == ''
+        if: inputs.action == 'prepare' || inputs.release_chain
         env:
           COMMIT: ${{ inputs.commit }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
@@ -150,7 +154,7 @@ jobs:
         env:
           HOST: ${{ secrets.BINHU_STAGING_HOST }}
           PORT: ${{ secrets.BINHU_STAGING_PORT }}
-          ACTION: ${{ inputs.action || 'release' }}
+          ACTION: ${{ inputs.release_chain && 'release' || inputs.action }}
           RUN_ID: ${{ inputs.run_id }}
           COMMIT: ${{ inputs.commit }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
