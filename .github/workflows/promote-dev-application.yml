@@ -159,6 +159,7 @@ jobs:
     needs: promote
     uses: ./.github/workflows/promote-staging-application.yml
     with:
+      release_chain: true
       run_id: ${{ needs.promote.outputs.staging_run_id }}
       commit: ${{ needs.promote.outputs.commit }}
       artifact_id: ${{ needs.promote.outputs.artifact_id }}
