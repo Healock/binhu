@@ -20,6 +20,7 @@ export interface SummaryExportTable {
 export interface SummaryWorkbookOptions {
   fileName: string
   tables: SummaryExportTable[]
+  notes?: SummaryExportRow[]
 }
 
 const RATE_COLUMN_PATTERN = /率$/
@@ -161,7 +162,14 @@ export function normalizeXlsxFileName(fileName: string): string {
 export function buildSummaryWorkbook(options: SummaryWorkbookOptions) {
   return {
     fileName: normalizeXlsxFileName(options.fileName),
-    sheets: options.tables.map(buildSummarySheet),
+    sheets: [
+      ...(options.notes?.length ? [buildSummarySheet({
+        sheet: '统计说明',
+        columns: ['项目', '内容'],
+        rows: options.notes,
+      })] : []),
+      ...options.tables.map(buildSummarySheet),
+    ],
   }
 }
 

@@ -187,6 +187,7 @@ async def ensure_registry_schema(cur) -> None:
     await _ensure_column(cur, "registry_properties", "source_type", "VARCHAR(30) NOT NULL DEFAULT 'manual' AFTER source_updated_at")
     await _ensure_column(cur, "registry_properties", "source_ref", "VARCHAR(190) NOT NULL DEFAULT '' AFTER source_type")
     await _ensure_column(cur, "registry_properties", "household_status", "VARCHAR(50) NOT NULL DEFAULT '' AFTER source_ref")
+    await _ensure_column(cur, "registry_properties", "household_snapshot_missing", "TINYINT(1) NOT NULL DEFAULT 0")
     await _ensure_index(cur, "registry_properties", "idx_registry_property_household_status", "INDEX idx_registry_property_household_status (household_status, id)")
     await _ensure_index(cur, "registry_properties", "idx_registry_property_housing_type", "INDEX idx_registry_property_housing_type (housing_type, status)")
     await cur.execute("""
@@ -440,6 +441,7 @@ async def ensure_registry_schema(cur) -> None:
         cur, "registry_source_batches", "certificate_full_snapshot",
         "TINYINT(1) NOT NULL DEFAULT 0",
     )
+    await _ensure_column(cur, "registry_source_batches", "household_replace_confirmed", "TINYINT(1) NOT NULL DEFAULT 0")
     await _ensure_column(cur, "registry_source_batches", "confirm_status", "VARCHAR(20) NOT NULL DEFAULT ''")
     await _ensure_column(cur, "registry_source_batches", "confirm_phase", "VARCHAR(30) NOT NULL DEFAULT ''")
     await _ensure_column(cur, "registry_source_batches", "confirm_requested_by", "BIGINT DEFAULT NULL")
@@ -464,6 +466,8 @@ async def ensure_registry_schema(cur) -> None:
             INDEX idx_registry_source_record_entity (entity_type, entity_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """)
+    await _ensure_index(cur, "registry_source_records", "idx_registry_source_record_snapshot",
+                        "INDEX idx_registry_source_record_snapshot (batch_id, entity_type, entity_id)")
     await cur.execute("""
         CREATE TABLE IF NOT EXISTS registry_certificate_source_runs (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,

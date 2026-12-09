@@ -104,7 +104,7 @@ async def load_registry_properties(cur) -> list[dict[str, Any]]:
                natural_address, building, room, normalized_address,
                current_version, status
         FROM registry_properties
-        WHERE status='active'
+        WHERE status='active' AND household_snapshot_missing=0
         ORDER BY id
         """
     )
@@ -272,7 +272,7 @@ async def verify_property_matching(registry_cur) -> dict[str, Any]:
         SELECT COUNT(*)
         FROM registry_property_small_community_links AS link
         JOIN registry_properties AS property ON property.id=link.property_id
-        WHERE property.status='active' AND link.property_version<>property.current_version
+        WHERE property.status='active' AND property.household_snapshot_missing=0 AND link.property_version<>property.current_version
         """
     )
     stale = int((await registry_cur.fetchone())[0] or 0)

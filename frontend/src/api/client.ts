@@ -1128,6 +1128,16 @@ export async function updateSummaryReportConfig(
   return data
 }
 
+export interface ExternalHistoryCoverage {
+  start_date: string
+  end_date: string
+}
+
+export interface ExternalHistoryStatus {
+  history_complete?: boolean
+  history_coverage?: ExternalHistoryCoverage
+}
+
 export interface OnlineDataOverview {
   exists: boolean
   parser_type: string
@@ -1144,6 +1154,7 @@ export interface OnlineDataOverview {
   pending_tasks: number
   completed_tasks: number
   completion_rate: number
+  external_overlay?: ExternalHistoryStatus
 }
 
 export interface TxDocsMonitoringOverview {
@@ -5232,7 +5243,7 @@ export const registryApi = {
     })).data as HouseholdImportPreview
   },
   async confirmHouseholdImport(batchId: number) {
-    return (await api.post(`/registry/imports/households/${batchId}/confirm`, {}, {
+    return (await api.post(`/registry/imports/households/${batchId}/confirm`, { replace_current: true }, {
       ...activeRequest,
       timeout: 30_000,
     })).data as HouseholdImportJob

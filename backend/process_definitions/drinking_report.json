@@ -12,7 +12,7 @@
         {"key": "drinking_place", "name": "饮酒地点", "label": "饮酒地点", "type": "text", "required": true, "max_length": 200},
         {"key": "reason", "name": "饮酒事由", "label": "饮酒事由", "type": "select", "required": true, "options": ["同学聚会", "家庭聚会", "朋友聚会", "家中饮酒", "红白宴", "升学宴"]},
         {"key": "travel_method", "name": "出行方式", "label": "出行方式", "type": "select", "required": true, "options": ["公共交通", "他人接送", "自驾", "步行", "其他"]},
-        {"key": "family_phone", "name": "家属电话", "label": "家属电话", "type": "text", "required": true, "max_length": 30},
+        {"key": "family_phone", "name": "家属电话", "label": "家属电话", "type": "text", "required": true, "max_length": 30, "digits_only": true},
         {"key": "inviter", "name": "请客人员", "label": "请客人员", "type": "text", "required": false, "max_length": 100},
         {"key": "participants", "name": "参加人员", "label": "参加人员", "type": "textarea", "required": false, "max_length": 1000},
         {"key": "public_funds", "name": "是否公款吃喝", "label": "是否公款吃喝", "type": "select", "required": false, "default": "否", "options": ["是", "否"]},

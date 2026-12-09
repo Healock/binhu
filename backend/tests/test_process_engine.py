@@ -12,7 +12,8 @@ os.environ.setdefault("MYSQL_PASSWORD", "test-password")
 os.environ.setdefault("ENCRYPTION_KEY", "test-encryption-key")
 
 from services.process_engine import (
-    ProcessEngine, ProcessValidationError, resolve_form_defaults, validate_form_data, validate_form_schema, validate_nodes,
+    ProcessEngine, ProcessValidationError, effective_process_form_schema, resolve_form_defaults,
+    validate_form_data, validate_form_schema, validate_nodes,
 )
 from services.process_engine import resolve_assignees
 from routers import processes as processes_router
@@ -79,6 +80,18 @@ def test_drinking_report_is_a_data_only_two_node_definition():
     assert sum(field["name"] == "单位职务" for field in definition["form"]["schema"]["fields"]) == 2
     leader_field = next(field for field in definition["form"]["schema"]["fields"] if field["key"] == "direct_leader")
     assert all("selection" not in rule for rule in leader_field["default_params"]["rules"])
+    assert next(field for field in definition["form"]["schema"]["fields"] if field["key"] == "family_phone")["digits_only"] is True
+
+
+def test_legacy_drinking_report_phone_rejects_non_digits_without_changing_other_flows():
+    schema = {"fields": [{"key": "family_phone", "type": "text", "required": True, "max_length": 30}]}
+    effective = effective_process_form_schema("drinking_report", schema)
+    for invalid in ("abc", "010-00000000", "０１２", "12\n"):
+        with pytest.raises(ProcessValidationError, match="0-9"):
+            validate_form_data(effective, {"family_phone": invalid})
+    assert validate_form_data(effective, {"family_phone": "01000000000"})["family_phone"] == "01000000000"
+    assert validate_form_data(effective_process_form_schema("other_flow", schema), {"family_phone": "abc"})
+    assert "digits_only" not in schema["fields"][0]
 
 
 @pytest.mark.asyncio

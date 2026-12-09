@@ -135,9 +135,17 @@ async def preview_source(
                     result = await fetch_rows(source, payload.start_date, payload.end_date)
                     result["status"] = "pending_confirmation"
                     result["source_page"] = "走访明细" if source == "detail" else "新星级评分管理"
-                    result["diff"] = await preview_diff(work_conn, kind=source, rows=result["rows"], timezone_name=timezone_name, projected_detail_rows=projected_detail_rows if source == "rating" else None)
+                    result["diff"] = await preview_diff(
+                        work_conn, kind=source, rows=result["rows"], timezone_name=timezone_name,
+                        projected_detail_rows=projected_detail_rows if source == "rating" else None,
+                        replace_range=source != "rating" or result["record_count"] == len(result["rows"]),
+                    )
                     if source == "detail":
                         projected_detail_rows = result["rows"]
+                    else:
+                        invalid = result["diff"]["invalid"]
+                        result["issue_count"] = result.get("issue_count", 0) + invalid
+                        result["valid_count"] = max(0, result.get("valid_count", 0) - invalid)
                 except (VisitSourceError, VisitWorkbookError) as exc:
                     error_code = exc.code if isinstance(exc, VisitSourceError) else "schema_changed"
                     result = {"status": "failed", "source_page": "走访明细" if source == "detail" else "新星级评分管理", "error_code": error_code, "error_message": str(exc), "record_count": 0, "valid_count": 0, "issue_count": 1, "issues": [str(exc)], "rows": []}
@@ -169,7 +177,7 @@ async def confirm_source(
         placeholders = ",".join(["%s"] * len(payload.run_ids))
         async with conn.cursor() as cur:
             await cur.execute(
-                f"SELECT id, source_kind, status, requested_start_date, requested_end_date, payload_json FROM _visit_source_runs WHERE id IN ({placeholders})",
+                f"SELECT id, source_kind, status, requested_start_date, requested_end_date, payload_json, record_count FROM _visit_source_runs WHERE id IN ({placeholders})",
                 tuple(payload.run_ids),
             )
             rows = {int(row[0]): row for row in await cur.fetchall()}
@@ -194,6 +202,7 @@ async def confirm_source(
                 rows=values,
                 start_date=row[3],
                 user_id=int(user["id"]),
+                replace_range=row[1] != "rating" or row[6] == len(values),
                 source_type="manual_source",
                 source_run_id=run_id,
             )

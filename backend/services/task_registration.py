@@ -315,7 +315,7 @@ async def registration_links_by_rows(
                link.confirmed_at,link.manual_reason,link.last_scan_token,
                link.manual_confirmed_at,
                property.natural_address,property.building,property.room,
-               property.normalized_address,property.status,property.current_version,
+               property.normalized_address,IF(property.household_snapshot_missing=1,'inactive',property.status),property.current_version,
                property.source_house_no,
                property.community_id,property.community_name_snapshot
         FROM _task_registration_links AS link
@@ -390,7 +390,7 @@ async def validate_registration_property(
         f"""
         SELECT id,community_id,community_name_snapshot,natural_address,building,room,
                normalized_address,status,current_version
-        FROM `{registry}`.registry_properties WHERE id=%s
+        FROM `{registry}`.registry_properties WHERE id=%s AND household_snapshot_missing=0
         """,
         (property_id,),
     )
@@ -661,7 +661,7 @@ async def registration_match_context(cur, parser_type: str, row_key: str) -> dic
         f"""
         SELECT link.source_id,link.source_revision,link.source_row_hash,link.identity_hmac,
                link.property_id,link.property_version,link.status,
-               property.normalized_address,property.status,property.current_version,
+               property.normalized_address,IF(property.household_snapshot_missing=1,'inactive',property.status),property.current_version,
                property.community_id,property.community_name_snapshot,
                link.task_community,source.id,source.revision,source.row_hash,
                projection.identity_hmac,projection.community,projection.source_count
@@ -903,7 +903,7 @@ async def enqueue_automatic_registration_confirmation(
             if identity_graph.resolve(int(link[3])).redirected:
                 raise ValueError("关联房屋身份已更新")
             await cur.execute(
-                f"SELECT status,current_version FROM `{registry}`.registry_properties WHERE id=%s",
+                f"SELECT status,current_version FROM `{registry}`.registry_properties WHERE id=%s AND household_snapshot_missing=0",
                 (int(link[3]),),
             )
             property_row = await cur.fetchone()
@@ -1001,7 +1001,7 @@ async def enqueue_automatic_registration_confirmation(
         if identity_graph.resolve(int(link[3])).redirected:
             raise ValueError("关联房屋身份已更新")
         await cur.execute(
-            f"SELECT status,current_version FROM `{registry}`.registry_properties WHERE id=%s",
+            f"SELECT status,current_version FROM `{registry}`.registry_properties WHERE id=%s AND household_snapshot_missing=0",
             (int(link[3]),),
         )
         property_row = await cur.fetchone()

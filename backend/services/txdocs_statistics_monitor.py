@@ -1734,6 +1734,50 @@ async def _configured_monitor_source_ids(
     return ids
 
 
+async def _versioned_monitor_window(
+    cur,
+    last_legacy_date: str,
+    end_date: str,
+    targets: list[tuple[int, str]],
+) -> tuple[str, str] | None:
+    """Find a shared opening and closing observation across all selected targets."""
+    marks = ", ".join(["(%s, %s)"] * len(targets))
+    await cur.execute(
+        f"""
+        WITH versioned_target_days AS (
+            SELECT spreadsheet_id, parser_type, observed_date
+            FROM _txdocs_monitor_runs
+            WHERE status='success'
+              AND observed_date BETWEEN %s AND %s
+              AND (spreadsheet_id, parser_type) IN ({marks})
+            GROUP BY spreadsheet_id, parser_type, observed_date
+            HAVING MAX(CASE WHEN row_snapshot_version=1 THEN id END)=MAX(id)
+        )
+        SELECT observed_date
+        FROM (
+            SELECT observed_date
+            FROM versioned_target_days
+            GROUP BY observed_date
+            HAVING COUNT(*)=%s
+        ) AS common_days
+        ORDER BY observed_date
+        """,
+        (last_legacy_date, end_date, *(part for target in targets for part in target), len(targets)),
+    )
+    common_dates = [date.fromisoformat(str(row[0])[:10]) for row in await cur.fetchall()]
+    if len(common_dates) < 2:
+        return None
+    closing = common_dates[-1]
+    opening = closing
+    for previous in reversed(common_dates[:-1]):
+        if opening - previous != timedelta(days=1):
+            break
+        opening = previous
+    if opening == closing:
+        return None
+    return (opening + timedelta(days=1)).isoformat(), closing.isoformat()
+
+
 async def get_txdocs_business_overlay(
     start_date: str,
     end_date: str,
@@ -1742,6 +1786,7 @@ async def get_txdocs_business_overlay(
     inspector: str | None = None,
     *,
     configured_source_ids: list[int] | None = None,
+    partial_history_targets: list[tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
     """Return retained external task counts for overlaying local statistics.
 
@@ -1776,14 +1821,20 @@ async def get_txdocs_business_overlay(
     from database import db_manager
 
     type_marks = ", ".join(["%s"] * len(valid_types))
-    run_source_clause = ""
-    community_source_clause = ""
-    source_params: list[int] = []
-    if source_ids is not None:
-        source_marks = ", ".join(["%s"] * len(source_ids))
-        run_source_clause = f" AND source_run.spreadsheet_id IN ({source_marks})"
-        community_source_clause = f" AND run.spreadsheet_id IN ({source_marks})"
-        source_params = source_ids
+    partial_targets: list[tuple[int, str]] = []
+
+    def source_filter(id_column: str, type_column: str) -> tuple[str, tuple[Any, ...]]:
+        if partial_targets:
+            marks = ", ".join(["(%s, %s)"] * len(partial_targets))
+            return (
+                f" AND ({id_column}, {type_column}) IN ({marks})",
+                tuple(part for target in partial_targets for part in target),
+            )
+        if source_ids is not None:
+            marks = ", ".join(["%s"] * len(source_ids))
+            return f" AND {id_column} IN ({marks})", tuple(source_ids)
+        return "", ()
+
     pool = db_manager.get_pool("daily_report")
     conn = await pool.acquire()
     try:
@@ -1810,8 +1861,10 @@ async def get_txdocs_business_overlay(
             # that completed and disappeared from a later source snapshot.
             # Legacy runs only stored aggregate buckets, so using them here
             # would silently drop completed work or double-count carryover.
-            # Keep single-day reports compatible, but refuse an incomplete
-            # range overlay with an explicit diagnostic.
+            # Keep single-day reports compatible. For the summary UI, recover
+            # the shared versioned suffix without treating it as a full period.
+            opening_clause = ""
+            opening_params: tuple[str, ...] = ()
             if start_date != end_date:
                 legacy_clause = ""
                 legacy_params: list[Any] = [start_date, end_date, *valid_types]
@@ -1848,15 +1901,37 @@ async def get_txdocs_business_overlay(
                         "message": "外部历史快照缺少任务级版本信息，无法安全计算区间汇总",
                     }
                 if legacy_dates:
-                    return {
-                        **result,
+                    result.update({
                         "history_complete": False,
                         "history_blocked_dates": legacy_dates,
                         "message": (
                             "所选区间包含仅保存汇总桶的旧版外部快照，"
                             "无法精确恢复任务状态变化"
                         ),
-                    }
+                    })
+                    targets = list(dict.fromkeys(
+                        (source_id, kind) for source_id, kind in (partial_history_targets or [])
+                        if kind in valid_types and (source_ids is None or source_id in source_ids)
+                    ))
+                    if not targets:
+                        return result
+                    last_legacy_date = legacy_dates[-1]
+                    try:
+                        window = await _versioned_monitor_window(cur, last_legacy_date, end_date, targets)
+                    except Exception:
+                        # Do not assume coverage if it could not be established.
+                        return result
+                    if window is None:
+                        return result
+                    start_date, end_date = window
+                    partial_targets = targets
+                    # On this shared baseline day, every selected source has
+                    # a versioned snapshot. Earlier runs must not fill a gap.
+                    opening_clause = "AND source_run.observed_date = %s"
+                    opening_params = ((date.fromisoformat(start_date) - timedelta(days=1)).isoformat(),)
+            run_source_clause, source_params = source_filter(
+                "source_run.spreadsheet_id", "source_run.parser_type"
+            )
             try:
                 await cur.execute(
                     f"""
@@ -1867,6 +1942,7 @@ async def get_txdocs_business_overlay(
                         WHERE source_run.status='success'
                           AND source_run.row_snapshot_version=1
                           AND source_run.observed_date<%s
+                          {opening_clause}
                           AND source_run.parser_type IN ({type_marks})
                           {run_source_clause}
                         GROUP BY source_run.spreadsheet_id, source_run.parser_type
@@ -1907,7 +1983,7 @@ async def get_txdocs_business_overlay(
                      AND row_version.content_hash=run_row.content_hash
                     """,
                     (
-                        start_date, *valid_types, *source_params,
+                        start_date, *opening_params, *valid_types, *source_params,
                         start_date, end_date, *valid_types, *source_params,
                     ),
                 )
@@ -1971,15 +2047,9 @@ async def get_txdocs_business_overlay(
             assignee_metrics: dict[str, dict[str, dict[str, Any]]] = defaultdict(
                 lambda: defaultdict(empty_metrics)
             )
-            completion_source_clause = ""
-            completion_params: list[Any] = [start_date, end_date, *valid_types]
-            if source_ids is not None:
-                completion_source_clause = (
-                    " AND source_id IN (" + ", ".join(
-                        ["%s"] * len(source_ids)
-                    ) + ")"
-                )
-                completion_params.extend(source_ids)
+            completion_source_clause, completion_sources = source_filter(
+                "source_id", "parser_type",
+            )
             await cur.execute(
                 """
                 SELECT DISTINCT source_id, parser_type, business_key_hash
@@ -1990,7 +2060,7 @@ async def get_txdocs_business_overlay(
                 + type_marks
                 + ")"
                 + completion_source_clause,
-                tuple(completion_params),
+                (start_date, end_date, *valid_types, *completion_sources),
             )
             completed_task_keys = {
                 (int(source_id), str(parser_type), str(business_key_hash))
@@ -2067,13 +2137,9 @@ async def get_txdocs_business_overlay(
                         assignee_metrics[community][checker][key] += item[key]
 
             inspector_filter = _normalize_checker_name(inspector)
-            workload_source_clause = ""
-            if source_ids is not None:
-                workload_source_clause = (
-                    " AND ledger.source_id IN ("
-                    + ", ".join(["%s"] * len(source_ids))
-                    + ")"
-                )
+            workload_source_clause, workload_sources = source_filter(
+                "ledger.source_id", "ledger.parser_type",
+            )
             checker_filter = ""
             checker_params: list[Any] = []
             if inspector_filter:
@@ -2102,7 +2168,7 @@ async def get_txdocs_business_overlay(
                 GROUP BY community, checker_name
                 """,
                 (
-                    start_date, end_date, *valid_types, *source_params,
+                    start_date, end_date, *valid_types, *workload_sources,
                     *checker_params,
                 ),
             )
@@ -2147,7 +2213,8 @@ async def get_txdocs_business_overlay(
 
     totals = {key: 0 for key in ("total_tasks", "carryover_tasks", "new_tasks", "changed_tasks", "pending_tasks", "completed_tasks", "unable_to_verify_tasks")}
     for community, item in metrics.items():
-        item["assignees"] = dict(assignee_metrics.get(community, {}))
+        if not partial_targets:
+            item["assignees"] = dict(assignee_metrics.get(community, {}))
         result["communities"][community] = item
         totals["total_tasks"] += item["total"]
         totals["carryover_tasks"] += item["carryover"]
@@ -2158,6 +2225,8 @@ async def get_txdocs_business_overlay(
         totals["unable_to_verify_tasks"] += item["unable_to_verify"]
     result.update(totals)
     result["available"] = True
+    if not result["history_complete"]:
+        result["history_coverage"] = {"start_date": start_date, "end_date": end_date}
     result["last_success_at"] = (
         last_success.isoformat() + "Z" if last_success is not None else None
     )

@@ -769,7 +769,7 @@ async def _validate_registration_archive_evidence(
                source.revision,source.row_hash,
                projection.identity_hmac,projection.community,
                projection.source_count,projection.conflict,projection.values_json,
-               property.status,property.current_version,
+               IF(property.household_snapshot_missing=1,'inactive',property.status),property.current_version,
                UTC_TIMESTAMP() >= DATE_ADD(link.confirmed_at, INTERVAL 24 HOUR),
                EXISTS (
                    SELECT 1 FROM _online_local_changes local_change

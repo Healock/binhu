@@ -240,7 +240,7 @@ async def _apply_certificate_batch(
                     "address": address,
                 })
 
-            property_cache: dict[tuple[str, int | None], tuple[int, str]] = {}
+            property_candidates: dict[tuple[str, int | None], dict[int, str]] = {}
             identity_graph = await load_property_identity_graph(cur)
             keys = sorted({str(item["normalized"]) for item in candidates})
             for offset in range(0, len(keys), WRITE_CHUNK):
@@ -249,16 +249,19 @@ async def _apply_certificate_batch(
                 await cur.execute(
                     "SELECT id,community_id,normalized_address,housing_type "
                     "FROM registry_properties "
-                    f"WHERE normalized_address IN ({placeholders}) FOR UPDATE",
+                    "WHERE household_snapshot_missing=0 AND household_status<>'已注销' "
+                    f"AND normalized_address IN ({placeholders}) FOR UPDATE",
                     tuple(chunk),
                 )
                 for property_id, community_id, normalized, housing_type in await cur.fetchall():
                     raw_id = int(property_id)
                     canonical_id = identity_graph.resolve(raw_id).canonical_id
                     key = (str(normalized), community_id)
-                    current = property_cache.get(key)
-                    if current is None or raw_id == canonical_id:
-                        property_cache[key] = (canonical_id, str(housing_type or ""))
+                    matched = property_candidates.setdefault(key, {})
+                    if canonical_id not in matched or raw_id == canonical_id:
+                        matched[canonical_id] = str(housing_type or "")
+            property_cache = {key: next(iter(matched.items())) for key, matched in property_candidates.items()
+                              if len(matched) == 1}
 
             await cur.execute(
                 "SELECT id,source_ref,property_id,source_content_hash,payload_json,source_missing_since "

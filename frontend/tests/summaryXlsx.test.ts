@@ -123,3 +123,27 @@ test('在线和走访汇总导出前都会写入操作记录', () => {
     assert.match(source, /await recordXlsxExport\([\s\S]*await exportSummaryWorkbook\(/)
   }
 })
+
+
+test('部分区间的工作簿第一张表单独保留统计口径和实际日期', () => {
+  const workbook = buildSummaryWorkbook({
+    fileName: '在线数据汇总_总汇总表_外部部分数据_2026-11-14_至_2026-11-30',
+    notes: [
+      { 项目: '统计口径', 内容: '部分数据，仅含新版外部快照' },
+      { 项目: '实际统计日期', 内容: '2026-11-14 至 2026-11-30' },
+    ],
+    tables: [{ sheet: '社区汇总', columns: ['社区', '数据总数'], rows: [{ 社区: '测试社区', 数据总数: 3 }] }],
+  })
+  assert.match(workbook.fileName, /外部部分数据/)
+  assert.deepEqual(workbook.sheets.map(sheet => sheet.sheet), ['统计说明', '社区汇总'])
+  assert.equal((workbook.sheets[0].data[1][1] as { value: string }).value, '部分数据，仅含新版外部快照')
+  assert.equal((workbook.sheets[0].data[2][1] as { value: string }).value, '2026-11-14 至 2026-11-30')
+  assert.equal((workbook.sheets[1].data[1][1] as { value: number }).value, 3)
+})
+
+test('汇总页和导出分别标明实际覆盖日期，部分概览不链接本地明细', () => {
+  const source = readFileSync(new URL('../src/pages/Dashboard.tsx', import.meta.url), 'utf8')
+  assert.match(source, /外部部分数据：\$\{reportExternalCoverage.start_date\} 至 \$\{reportExternalCoverage.end_date\}/)
+  assert.match(source, /实际统计日期[\s\S]*coverage.start_date[\s\S]*coverage.end_date/)
+  assert.equal((source.match(/onClick: overviewExternalCoverage \? undefined : \(\) => void loadOverviewDetails/g) || []).length, 5)
+})

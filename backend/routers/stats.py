@@ -86,6 +86,8 @@ async def _overlay_external_report(
     parser_type: str,
     communities: list[str] | None,
     inspector: str | None = None,
+    summary_types: list[str] | None = None,
+    partial_history_targets: list[tuple[int, str]] | None = None,
 ) -> dict:
     """Append privacy-safe external counts to the existing report tables.
 
@@ -93,25 +95,21 @@ async def _overlay_external_report(
     checker label recorded in the external sheet, so local and external counts
     for the same community/name pair share one display row.
     """
-    parser_types = (
-        await _read_summary_types_from_db()
-        if parser_type == "总汇总表"
-        else [parser_type]
+    parser_types = [parser_type]
+    if parser_type == "总汇总表":
+        parser_types = summary_types if summary_types is not None else await _read_summary_types_from_db()
+    partial_options = (
+        {"partial_history_targets": partial_history_targets} if partial_history_targets else {}
     )
     overlay = await get_txdocs_business_overlay(
-        start_date, end_date, parser_types, communities, inspector
+        start_date, end_date, parser_types, communities, inspector, **partial_options,
     )
     result = merge_external_report_counts(result, overlay, parser_type=parser_type)
-    if not overlay.get("available") or not isinstance(result, dict):
+    if not overlay.get("available") or overlay.get("history_coverage") or not isinstance(result, dict):
         return result
-    # The base report may have been generated before the external read-only
-    # source was folded into the common workload ledger. Recompute the public
-    # average from the same merged workload source so task counts and the
-    # denominator never describe different data paths.
-    if parser_type == "总汇总表":
-        workload_types = await _read_summary_types_from_db()
-    else:
-        workload_types = [parser_type]
+    # Keep the existing average on its full-period attendance basis. The
+    # external-only partial report has no matching workload denominator.
+    workload_types = parser_types
     if workload_types:
         try:
             from database import db_manager
@@ -510,6 +508,25 @@ async def update_summary_config(
     }
 
 
+async def _summary_partial_history_options(
+    conn, parser_type: str, start_date: str, end_date: str,
+) -> tuple[list[str] | None, list[tuple[int, str]] | None]:
+    if parser_type != "总汇总表" or start_date >= end_date:
+        return None, None
+    async with conn.cursor() as cur:
+        summary_types = await _read_summary_types(cur)
+        if not monitoring_environment_allowed():
+            return summary_types, None
+        try:
+            # Only the target ID and parser type are needed to prove shared coverage.
+            await cur.execute("SELECT id, parser_type FROM _txdocs_monitor_target WHERE enabled=1")
+            targets = [(int(source_id), str(kind)) for source_id, kind in await cur.fetchall()]
+        except Exception:
+            # Rolling deployments without the target table remain strict.
+            targets = None
+    return summary_types, targets
+
+
 @router.get("/overview")
 async def get_overview(
     start_date: str = Query(..., description="yyyy-MM-dd"),
@@ -526,12 +543,17 @@ async def get_overview(
             formal = await _requested_formal_communities(
                 cur, user, scope, community
             )
+        summary_types, targets = await _summary_partial_history_options(
+            conn, parser_type, start_date, end_date,
+        )
         return await get_online_overview(
             start_date,
             end_date,
             parser_type,
             await _overview_community_names(conn, formal),
             inspector=_responsibility_inspector(user, scope),
+            parser_types_override=summary_types,
+            partial_history_targets=targets,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -900,6 +922,9 @@ async def get_report_range_endpoint(
             result, user, formal,
             [inspector] if inspector else None,
         )
+        summary_types, targets = await _summary_partial_history_options(
+            conn, parser_type, start_date, end_date,
+        )
         result = await _overlay_external_report(
             result,
             start_date=start_date,
@@ -907,6 +932,8 @@ async def get_report_range_endpoint(
             parser_type=parser_type,
             communities=formal,
             inspector=inspector,
+            summary_types=summary_types,
+            partial_history_targets=targets,
         )
         return project_report_payload(result, _column_mode(column_mode, user))
     except HTTPException:

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "appName": "智慧平台",
-  "appVersion": "0.33.3",
+  "appVersion": "0.33.5",
   "serverUrl": "https://binhu.fun",
   "apiBaseUrl": "https://binhu.fun/api",
   "initialRoute": "/login",
