@@ -704,6 +704,8 @@ Univer 资源，进入在线数据查询后能显示行列坐标、冻结表头�
 
 ## 版本号与发布
 
+在 GitHub Actions 的 `Promote Dev application` 选择 `main`，将 `action` 设为 `release` 并填写已通过主线 CI 的完整提交 SHA。`run_id` 和 `artifact_id` 留空，由工作流生成。一次启动会依次完成 Dev 和 Staging 的 `prepare → measure → apply → accept`，再调用现有 `Deploy Production`。三个环境使用同一提交和制品，发布日志集中在这一条运行。任何阶段失败，后续环境都不会启动。排除失败原因后，用新的运行重新开始，保留旧候选和日志。
+
 项目使用 SemVer（语义化版本），根目录 `VERSION` 是唯一版本来源：
 
 - 修复已有功能但不增加能力：提升最后一位，例如 `0.1.0` → `0.1.1`。

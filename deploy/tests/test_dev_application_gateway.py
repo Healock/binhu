@@ -260,9 +260,9 @@ class DevApplicationGatewayTests(unittest.TestCase):
             self.assertEqual({'state': 'accepted'}, json.loads(path.read_text()))
             self.assertFalse((Path(tmp) / 'result.json.candidate').exists())
 
-    def test_workflow_has_fixed_four_actions_and_dev_secrets(self):
+    def test_workflow_has_fixed_actions_and_dev_secrets(self):
         workflow = (ROOT / '.github/workflows/promote-dev-application.yml').read_text()
-        self.assertIn('        options: [prepare, measure, reconcile, apply, accept, restore-services]', workflow)
+        self.assertIn('        options: [prepare, measure, reconcile, apply, accept, restore-services, release]', workflow)
         self.assertIn('        required: false\n        type: string\n\npermissions:', workflow)
         self.assertIn('^dev-restore-[0-9a-f]{16}$', workflow)
         self.assertNotIn('[[ "$RUN_ID" =~ ^dev-update-[0-9a-f]{16}$ ]]', workflow)
@@ -270,7 +270,11 @@ class DevApplicationGatewayTests(unittest.TestCase):
         self.assertIn('binhu-dev-app-deploy@', workflow)
         self.assertIn('ARTIFACT_ID_BOUND', workflow)
         self.assertIn('or auto to bind the bundle', workflow)
-        self.assertNotIn('BINHU_STAGING', workflow)
+        dev_job, staging_call = workflow.split('\n  staging:', 1)
+        self.assertNotIn('BINHU_STAGING', dev_job)
+        self.assertNotIn('BINHU_DEPLOY_SSH_KEY', dev_job)
+        self.assertIn('needs: [promote, staging]', staging_call)
+        self.assertIn('uses: ./.github/workflows/deploy-production.yml', staging_call)
         self.assertIn('actions: read', workflow)
         self.assertIn('gh run list --workflow ci.yml --commit "$COMMIT"', workflow)
         self.assertIn("run.get('conclusion') == 'success'", workflow)

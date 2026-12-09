@@ -8,13 +8,13 @@ on:
         description: Fixed Dev application action
         required: true
         type: choice
-        options: [prepare, measure, reconcile, apply, accept, restore-services]
+        options: [prepare, measure, reconcile, apply, accept, restore-services, release]
       run_id:
         description: dev-update plus 16 lowercase hex characters
         required: false
         type: string
       commit:
-        description: Exact origin/main commit for prepare
+        description: Exact origin/main commit for prepare or release
         required: false
         type: string
       artifact_id:
@@ -33,12 +33,42 @@ concurrency:
 jobs:
   promote:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     environment: development
+    outputs:
+      dev_run_id: ${{ steps.identity.outputs.dev_run_id }}
+      staging_run_id: ${{ steps.identity.outputs.staging_run_id }}
+      version: ${{ steps.identity.outputs.version }}
+      artifact_id: ${{ steps.artifact.outputs.artifact_id }}
+      commit: ${{ steps.identity.outputs.commit || inputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Bind release to the selected main commit
+        if: inputs.action == 'release'
+        id: identity
+        env:
+          COMMIT: ${{ inputs.commit }}
+          RUN_ID: ${{ inputs.run_id }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$RUN_ID" && -z "$ARTIFACT_ID" ]]
+          git fetch --no-tags origin main
+          [[ "$COMMIT" == "$(git rev-parse HEAD)" && "$COMMIT" == "$(git rev-parse origin/main)" ]]
+          version="$(git show "$COMMIT:VERSION" | tr -d '\r\n')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          run_suffix="$(printf '%s:%s' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | sha256sum | cut -c1-16)"
+          {
+            printf 'commit=%s\n' "$COMMIT"
+            printf 'version=%s\n' "$version"
+            printf 'dev_run_id=dev-update-%s\n' "$run_suffix"
+            printf 'staging_run_id=staging-app-%s\n' "$run_suffix"
+          } >> "$GITHUB_OUTPUT"
       - name: Validate fixed inputs
+        if: inputs.action != 'release'
         env:
           ACTION: ${{ inputs.action }}
           RUN_ID: ${{ inputs.run_id }}
@@ -53,13 +83,13 @@ jobs:
             *) exit 64 ;;
           esac
       - name: Require successful main CI for candidate
-        if: inputs.action == 'prepare'
+        if: inputs.action == 'prepare' || inputs.action == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT: ${{ inputs.commit }}
+          COMMIT: ${{ steps.identity.outputs.commit || inputs.commit }}
         run: |
           set -euo pipefail
-          gh run list --workflow ci.yml --commit "$COMMIT" --json headSha,status,conclusion --limit 100 > "$RUNNER_TEMP/main-ci-runs.json"
+          gh run list --workflow ci.yml --commit "$COMMIT" --branch main --event push --json headSha,status,conclusion --limit 100 > "$RUNNER_TEMP/main-ci-runs.json"
           python - "$RUNNER_TEMP/main-ci-runs.json" "$COMMIT" <<'PY'
           import json, pathlib, sys
           runs = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -69,10 +99,11 @@ jobs:
               raise SystemExit('candidate main CI has not completed successfully')
           PY
       - name: Build exact artifact for prepare
-        if: inputs.action == 'prepare'
+        id: artifact
+        if: inputs.action == 'prepare' || inputs.action == 'release'
         env:
-          COMMIT: ${{ inputs.commit }}
-          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          COMMIT: ${{ steps.identity.outputs.commit || inputs.commit }}
+          ARTIFACT_ID: ${{ inputs.action == 'release' && 'auto' || inputs.artifact_id }}
         run: |
           set -euo pipefail
           python -m deploy.environments.artifact build --repository . --commit "$COMMIT" --output "$RUNNER_TEMP/artifact"
@@ -83,7 +114,9 @@ jobs:
           print(f'bound_artifact_id={actual}')
           PY
           ARTIFACT_ID_BOUND=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifact_id"])' "$RUNNER_TEMP/artifact/artifact.json")
+          [[ "$ARTIFACT_ID_BOUND" =~ ^[0-9a-f]{64}$ ]]
           echo "ARTIFACT_ID_BOUND=$ARTIFACT_ID_BOUND" >> "$GITHUB_ENV"
+          echo "artifact_id=$ARTIFACT_ID_BOUND" >> "$GITHUB_OUTPUT"
           tar -C "$RUNNER_TEMP/artifact" -czf "$RUNNER_TEMP/artifact.tar.gz" artifact.json source.tar frontend.tar
       - name: Configure deploy SSH
         env:
@@ -100,8 +133,9 @@ jobs:
           HOST: ${{ secrets.BINHU_DEV_EVENT_PIPELINE_HOST }}
           PORT: ${{ secrets.BINHU_DEV_EVENT_PIPELINE_PORT }}
           ACTION: ${{ inputs.action }}
-          RUN_ID: ${{ inputs.run_id }}
-          COMMIT: ${{ inputs.commit }}
+          RUN_ID: ${{ steps.identity.outputs.dev_run_id || inputs.run_id }}
+          VERSION: ${{ steps.identity.outputs.version }}
+          COMMIT: ${{ steps.identity.outputs.commit || inputs.commit }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
         run: |
           set -euo pipefail
@@ -111,4 +145,30 @@ jobs:
             prepare) version="$(git show "$COMMIT:VERSION" | tr -d '\r\n')"; cat "$RUNNER_TEMP/artifact.tar.gz" | "${app[@]}" "prepare $RUN_ID $COMMIT $version ${ARTIFACT_ID_BOUND:-$ARTIFACT_ID}" ;;
             measure|reconcile|apply|accept) "${app[@]}" "$ACTION $RUN_ID $ARTIFACT_ID" ;;
             restore-services) "${app[@]}" "restore-services $RUN_ID" ;;
+            release)
+              "${app[@]}" "prepare $RUN_ID $COMMIT $VERSION $ARTIFACT_ID_BOUND" < "$RUNNER_TEMP/artifact.tar.gz"
+              for phase in measure apply accept; do
+                echo "Dev $phase ($RUN_ID)"
+                "${app[@]}" "$phase $RUN_ID $ARTIFACT_ID_BOUND"
+              done ;;
+            *) exit 64 ;;
           esac
+
+  staging:
+    if: inputs.action == 'release'
+    needs: promote
+    uses: ./.github/workflows/promote-staging-application.yml
+    with:
+      run_id: ${{ needs.promote.outputs.staging_run_id }}
+      commit: ${{ needs.promote.outputs.commit }}
+      artifact_id: ${{ needs.promote.outputs.artifact_id }}
+      dev_acceptance_run_id: ${{ needs.promote.outputs.dev_run_id }}
+
+  production:
+    if: inputs.action == 'release'
+    needs: [promote, staging]
+    uses: ./.github/workflows/deploy-production.yml
+    with:
+      ref: ${{ needs.promote.outputs.commit }}
+      run_id: ${{ needs.promote.outputs.staging_run_id }}
+      expected_version: ${{ needs.promote.outputs.version }}
