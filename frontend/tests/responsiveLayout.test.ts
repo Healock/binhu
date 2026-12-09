@@ -88,7 +88,6 @@ test('短桌面窗口的登录页可滚动且不会裁掉底部操作', () => {
 
   assert.match(styles, /@media \(max-height: 720px\) and \(min-width: 901px\)[\s\S]*?\.desktop-app-content \.login-page\s*\{[^}]*overflow-y:\s*auto;/s)
   assert.match(styles, /@media \(max-height: 720px\) and \(min-width: 901px\)[\s\S]*?\.desktop-app-content \.login-form-panel\s*\{[^}]*align-items:\s*flex-start;/s)
-  assert.match(styles, /@media \(max-height: 680px\) and \(min-width: 901px\)[\s\S]*?\.login-product-brand img\s*\{[^}]*width:\s*60px;[^}]*height:\s*56px;/s)
 })
 
 test('任务分配和行内编辑在紧凑桌面宽度保持完整可操作', () => {

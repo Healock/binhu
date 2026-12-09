@@ -5401,14 +5401,6 @@ html[data-theme='dark'] ::selection {
   text-align: center;
 }
 
-.login-product-brand img {
-  width: 112px;
-  height: 104px;
-  margin: 0 auto 15px;
-  object-fit: contain;
-  filter: drop-shadow(0 10px 18px rgb(39 54 82 / 0.12));
-}
-
 .login-product-brand h1 {
   margin: 0;
   color: #173c6a;
@@ -5640,10 +5632,6 @@ html[data-theme='dark'] .login-form-panel {
     linear-gradient(145deg, #0d1725 0%, #080f1a 100%);
 }
 
-html[data-theme='dark'] .login-product-brand img {
-  filter: drop-shadow(0 12px 24px rgb(0 0 0 / 0.34));
-}
-
 html[data-theme='dark'] .login-product-brand h1 {
   color: #dcecff;
 }
@@ -5747,12 +5735,6 @@ html[data-theme='dark'] .login-maintenance-alert.ant-alert-info {
     margin-bottom: 28px;
   }
 
-  .login-product-brand img {
-    width: 86px;
-    height: 80px;
-    margin-bottom: 10px;
-  }
-
   .login-product-brand h1 {
     font-size: clamp(22px, 7vw, 28px);
   }
@@ -5788,12 +5770,6 @@ html[data-theme='dark'] .login-maintenance-alert.ant-alert-info {
     margin-bottom: 18px;
   }
 
-  .login-product-brand img {
-    width: 72px;
-    height: 66px;
-    margin-bottom: 8px;
-  }
-
   .login-product-brand h1 {
     font-size: 25px;
   }
@@ -5820,12 +5796,6 @@ html[data-theme='dark'] .login-maintenance-alert.ant-alert-info {
 
   .login-product-brand {
     margin-bottom: 12px;
-  }
-
-  .login-product-brand img {
-    width: 60px;
-    height: 56px;
-    margin-bottom: 5px;
   }
 
   .login-product-brand h1 {
