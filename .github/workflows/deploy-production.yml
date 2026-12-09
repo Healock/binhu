@@ -28,6 +28,16 @@ on:
       expected_version:
         required: true
         type: string
+    secrets:
+      BINHU_DEPLOY_SSH_KEY:
+        required: true
+      BINHU_DEPLOY_KNOWN_HOSTS:
+        required: true
+      BINHU_DEPLOY_HOST:
+        required: true
+      BINHU_DEPLOY_PORT:
+        required: true
+
 permissions:
   contents: read
 

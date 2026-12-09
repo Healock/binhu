@@ -163,6 +163,11 @@ jobs:
       commit: ${{ needs.promote.outputs.commit }}
       artifact_id: ${{ needs.promote.outputs.artifact_id }}
       dev_acceptance_run_id: ${{ needs.promote.outputs.dev_run_id }}
+    secrets:
+      BINHU_STAGING_APP_SSH_KEY: ${{ secrets.BINHU_STAGING_APP_SSH_KEY }}
+      BINHU_STAGING_KNOWN_HOSTS: ${{ secrets.BINHU_STAGING_KNOWN_HOSTS }}
+      BINHU_STAGING_HOST: ${{ secrets.BINHU_STAGING_HOST }}
+      BINHU_STAGING_PORT: ${{ secrets.BINHU_STAGING_PORT }}
 
   production:
     if: inputs.action == 'release'
@@ -172,3 +177,8 @@ jobs:
       ref: ${{ needs.promote.outputs.commit }}
       run_id: ${{ needs.promote.outputs.staging_run_id }}
       expected_version: ${{ needs.promote.outputs.version }}
+    secrets:
+      BINHU_DEPLOY_SSH_KEY: ${{ secrets.BINHU_DEPLOY_SSH_KEY }}
+      BINHU_DEPLOY_KNOWN_HOSTS: ${{ secrets.BINHU_DEPLOY_KNOWN_HOSTS }}
+      BINHU_DEPLOY_HOST: ${{ secrets.BINHU_DEPLOY_HOST }}
+      BINHU_DEPLOY_PORT: ${{ secrets.BINHU_DEPLOY_PORT }}

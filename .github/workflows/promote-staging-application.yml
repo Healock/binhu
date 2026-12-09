@@ -54,6 +54,15 @@ on:
       dev_acceptance_run_id:
         required: true
         type: string
+    secrets:
+      BINHU_STAGING_APP_SSH_KEY:
+        required: true
+      BINHU_STAGING_KNOWN_HOSTS:
+        required: true
+      BINHU_STAGING_HOST:
+        required: true
+      BINHU_STAGING_PORT:
+        required: true
 
 permissions:
   contents: read

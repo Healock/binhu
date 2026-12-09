@@ -760,7 +760,7 @@ class StagingDataGatewayTests(unittest.TestCase):
         self.assertIn('Run Staging gateway contract tests', install)
         self.assertIn('github.event.workflow_run.conclusion == \'success\'', install)
         self.assertEqual(install.count('BINHU_STAGING_PORT'), 2)
-        self.assertEqual(application_flow.count('BINHU_STAGING_PORT'), 1)
+        self.assertEqual(application_flow.count('PORT: ${{ secrets.BINHU_STAGING_PORT }}'), 1)
         self.assertEqual(data_flow.count('BINHU_STAGING_PORT'), 1)
         self.assertIn('ssh -p "$PORT"', install)
         self.assertIn('ssh_command=(ssh -p "$PORT"', application_flow)
