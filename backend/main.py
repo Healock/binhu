@@ -256,7 +256,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="滨湖智慧平台",
+    title="智慧平台",
     description="使用本地业务数据管理任务、统计核查结果并生成报表",
     version=APP_VERSION,
     lifespan=lifespan,
@@ -336,7 +336,7 @@ add_cors_middleware(app, settings.cors_allowed_origins)
 async def health_check():
     return {
         "status": "ok",
-        "message": "滨湖智慧平台运行中",
+        "message": "智慧平台运行中",
         "version": APP_VERSION,
     }
 

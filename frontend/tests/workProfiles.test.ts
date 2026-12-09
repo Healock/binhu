@@ -209,14 +209,15 @@ test('客户端版本来自本地构建且登录页和侧栏显示同一版本',
   assert.doesNotMatch(layout, /数据管理中心 · v\{serverVersion\}/)
 })
 
-test('登录页使用公安平台品牌文案和分层视觉素材', () => {
+test('登录页使用统一平台名称和分层视觉素材', () => {
   const source = readFileSync(
     new URL('../src/pages/Login.tsx', import.meta.url),
     'utf8',
   )
   assert.match(source, /数智赋能[\s\S]*守护平安滨湖/)
   assert.doesNotMatch(source, /请使用平台账号进入系统/)
-  assert.match(source, /滨湖公安智慧平台/)
+  assert.match(source, /<h1>智慧平台<\/h1>/)
+  assert.doesNotMatch(source, /吴江公安|滨湖(?:公安)?智慧平台|login-brand-panel__agency/)
   assert.match(source, /loginBlueGrid/)
   assert.match(source, /loginSilkCity/)
   assert.match(source, /policeEmblem/)

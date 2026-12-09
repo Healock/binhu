@@ -39,7 +39,7 @@ export default function DesktopTitleBar() {
       <div className="desktop-titlebar__brand" data-tauri-drag-region>
         <span className="desktop-titlebar__mark" aria-hidden="true">滨</span>
         <span className="desktop-titlebar__title" data-tauri-drag-region>
-          滨湖公安智慧平台
+          智慧平台
         </span>
       </div>
       <div className="desktop-titlebar__controls" onDoubleClick={event => event.stopPropagation()}>
