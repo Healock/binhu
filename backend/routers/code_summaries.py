@@ -288,6 +288,7 @@ async def _commit_source(
     status = "warning" if (
         result["excluded_count"]
         or result["unclassified_count"]
+        or result.get("invalid_count", 0)
         or result.get("invalid_time_count", 0)
         or result.get("out_of_range_count", 0)
     ) else "success"
@@ -314,6 +315,7 @@ async def _commit_source(
                         "excluded_count": result["excluded_count"],
                         "duplicate_count": result["duplicate_count"],
                         "unclassified_count": result["unclassified_count"],
+                        **({"invalid_count": result["invalid_count"]} if "invalid_count" in result else {}),
                         "invalid_time_count": result.get("invalid_time_count", 0),
                         "out_of_range_count": result.get("out_of_range_count", 0),
                     }, ensure_ascii=False),
@@ -384,7 +386,8 @@ async def import_code_summary(
         raise HTTPException(413, "XLSX 文件不能超过 20MB")
 
     try:
-        rows = await asyncio.to_thread(read_code_summary_workbook, source, content)
+        workbook = await asyncio.to_thread(read_code_summary_workbook, source, content)
+        rows = workbook.rows
         business_dates = {row["comparisonTime"].date() for row in rows}
         start_date, end_date = min(business_dates), max(business_dates)
         if (end_date - start_date).days + 1 > MAX_RANGE_DAYS:
@@ -412,6 +415,8 @@ async def import_code_summary(
             aggregate_rows, source, rows, start_date, end_date, **peace_options,
         )
         result["rows"] = [item for item in result["rows"] if item["raw_count"]]
+        result["invalid_count"] = workbook.invalid_count
+        result["raw_count"] += workbook.invalid_count
         await conn.begin()
         try:
             run_id, status = await _commit_source(
@@ -423,6 +428,7 @@ async def import_code_summary(
                 "start_date": start_date.isoformat(), "end_date": end_date.isoformat(),
                 "days": len(result["rows"]), "raw_count": result["raw_count"],
                 "valid_count": result["valid_count"], "duplicate_count": result["duplicate_count"],
+                "invalid_count": workbook.invalid_count,
                 "unclassified_count": result["unclassified_count"],
             }
             await record_admin_audit(

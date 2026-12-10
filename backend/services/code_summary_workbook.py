@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from itertools import chain
@@ -13,7 +14,7 @@ from zipfile import BadZipFile, ZipFile
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from services.code_summary import SOURCE_META, CodeSummaryError, parse_source_datetime
+from services.code_summary import SOURCE_META, CodeSummaryError, parse_source_datetime, validate_source_scope
 from services.qmf_registration import normalize_identity, valid_identity
 
 
@@ -55,6 +56,12 @@ WORKBOOK_FORMAT_HINTS = {
 # In the original window export, column G is the collection point and D
 # is the residential address. The scan channel and trailing columns are optional.
 PEACE_EXPORT_COLUMNS = {"idCard": 1, "location": 6, "jgmc": 7, "comparisonTime": 8, "population": 9}
+
+@dataclass(frozen=True)
+class WorkbookRows:
+    rows: list[dict]
+    invalid_count: int
+
 
 
 def _read_time(value: object, row_number: int, label: str) -> datetime:
@@ -111,7 +118,7 @@ def _header_positions(source: str, header) -> dict[str, int]:
     return positions
 
 
-def _read_rows(source: str, sheet) -> list[dict]:
+def _read_rows(source: str, sheet) -> WorkbookRows:
     rows = enumerate(sheet.iter_rows(max_col=100), start=1)
     first_row_number, first_row = next(rows, (1, ()))
     while source == "peace" and first_row and all(cell.value in (None, "") for cell in first_row):
@@ -134,6 +141,7 @@ def _read_rows(source: str, sheet) -> list[dict]:
 
     meta = SOURCE_META[source]
     result = []
+    invalid_count = 0
     last_allowed_row = MAX_ROWS if window_export else MAX_ROWS + 1
     for row_number, cells in data_rows:
         if row_number > last_allowed_row:
@@ -150,22 +158,33 @@ def _read_rows(source: str, sheet) -> list[dict]:
                 "invalid_export_layout", f"第 {row_number} 行的 H 列不是派出所名称，请检查窗口登记原始列顺序"
             )
         row = {field: cells[index].value for field, index in positions.items()}
+        validate_source_scope(source, row)
         identity = row[meta["identity"]]
-        if not isinstance(identity, str) or not valid_identity(normalize_identity(identity)):
-            raise CodeSummaryError("invalid_identity", f"第 {row_number} 行的身份证号无效，请使用文本格式并填写完整号码")
-        row["comparisonTime"] = _read_time(row["comparisonTime"], row_number, "比对时间")
-        for field in meta["update_fields"]:
-            if str(row.get(field) or "").strip():
-                row[field] = _read_time(row[field], row_number, "更新时间")
-        if len(str(row.get("location") or "").strip()) > 255:
-            raise CodeSummaryError("invalid_location", f"第 {row_number} 行的采集位置过长，请缩短到 255 字以内")
+        if (
+            not isinstance(identity, str) or not valid_identity(identity)
+            or len(str(row.get("location") or "").strip()) > 255
+        ):
+            invalid_count += 1
+            continue
+        try:
+            row["comparisonTime"] = _read_time(row["comparisonTime"], row_number, "比对时间")
+            for field in meta["update_fields"]:
+                if str(row.get(field) or "").strip():
+                    row[field] = _read_time(row[field], row_number, "更新时间")
+        except CodeSummaryError as error:
+            if error.code != "invalid_time":
+                raise
+            invalid_count += 1
+            continue
         result.append(row)
     if not result:
+        if invalid_count:
+            raise CodeSummaryError("no_valid_rows", f"未导入：无效 {invalid_count} 条，没有可用记录，已有汇总未更新。")
         raise CodeSummaryError("empty_workbook", f"{SOURCE_LABELS[source]}工作簿没有数据行")
-    return result
+    return WorkbookRows(rows=result, invalid_count=invalid_count)
 
 
-def read_code_summary_workbook(source: str, content: bytes) -> list[dict]:
+def read_code_summary_workbook(source: str, content: bytes) -> WorkbookRows:
     try:
         with ZipFile(BytesIO(content)) as archive:
             if len(archive.infolist()) > 200 or sum(item.file_size for item in archive.infolist()) > 250 * 1024 * 1024:

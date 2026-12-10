@@ -181,6 +181,12 @@ def _date_rows(start_date: date, end_date: date) -> dict[date, dict[str, int]]:
     return result
 
 
+def validate_source_scope(kind: str, row: dict[str, Any]) -> None:
+    station_values = [_text(row.get(field)) for field in SOURCE_META[kind]["station_fields"]]
+    if not any(_is_expected_police_station(value) for value in station_values if value):
+        raise CodeSummaryError("scope_mismatch", "来源记录不属于滨湖新城派出所")
+
+
 def aggregate_rows(
     kind: str,
     rows: list[dict[str, Any]],
@@ -213,9 +219,7 @@ def aggregate_rows(
         missing_keys = [field for field in meta["required"] if field not in row]
         if missing_keys:
             raise CodeSummaryError("schema_changed", "来源必填字段发生变化")
-        station_values = [_text(row.get(field)) for field in meta["station_fields"]]
-        if not any(_is_expected_police_station(value) for value in station_values if value):
-            raise CodeSummaryError("scope_mismatch", "来源记录不属于滨湖新城派出所")
+        validate_source_scope(kind, row)
         try:
             business_time = parse_source_datetime(row.get(meta["time"]), meta["time"])
         except CodeSummaryError:

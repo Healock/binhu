@@ -3803,6 +3803,7 @@ export async function importCodeSummary(source: CodeSummarySource, file: File): 
   days: number
   raw_count: number
   valid_count: number
+  invalid_count?: number
   duplicate_count: number
   unclassified_count: number
 }> {
