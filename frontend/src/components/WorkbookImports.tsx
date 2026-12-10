@@ -153,7 +153,7 @@ export function CodeSummaryWorkbookImport({ source }: { source: CodeSummarySourc
       showIcon
       type={result.status === 'warning' ? 'warning' : 'success'}
       message={result.unclassified_count ? `${title}已导入，部分地点待分类` : `${title}已导入`}
-      description={`批次 ${result.run_id}，${result.start_date} 至 ${result.end_date}，共 ${result.days} 个有数据的日期，原始 ${result.raw_count} 条，去重后 ${result.valid_count} 条，重复 ${result.duplicate_count} 条${isPeace ? `，地点待分类 ${result.unclassified_count} 条` : ''}`}
+      description={`批次 ${result.run_id}，${result.start_date} 至 ${result.end_date}，共 ${result.days} 个有数据的日期，原始 ${result.raw_count} 条，去重后 ${result.valid_count} 条，重复 ${result.duplicate_count} 条，无效 ${result.invalid_count ?? 0} 条${isPeace ? `，地点待分类 ${result.unclassified_count} 条` : ''}`}
     />}
   />
 }

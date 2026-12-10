@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import date, datetime
 from io import BytesIO
@@ -12,6 +13,7 @@ from pydantic import ValidationError
 os.environ.setdefault("MYSQL_PASSWORD", "test-password")
 os.environ.setdefault("ENCRYPTION_KEY", "test-encryption-key")
 
+from config import settings
 from routers.code_summaries import (
     DateRangeRequest,
     _commit_source,
@@ -532,8 +534,6 @@ def code_workbook(rows, headers=PEACE_HEADERS):
     (code_workbook([]), "empty_workbook"),
     (code_workbook([], ["身份证号"]), "missing_header"),
     (code_workbook([], [*PEACE_HEADERS, "idCard"]), "duplicate_header"),
-    (code_workbook([[0, datetime(2026, 8, 18, 9), "合成地点", "", "合成机构"]]), "invalid_identity"),
-    (code_workbook([["000000200001010013", "2026-08-18", "合成地点", "", "合成机构"]]), "invalid_time"),
     (code_workbook([["000000200001010013", "=NOW()", "合成地点", "", "合成机构"]]), "formula_cell"),
 ], ids=lambda case: case[1])
 def test_peace_workbook_rejects_invalid_input(case):
@@ -541,6 +541,38 @@ def test_peace_workbook_rejects_invalid_input(case):
     with pytest.raises(CodeSummaryError) as exc:
         read_code_summary_workbook("peace", content)
     assert exc.value.code == error_code
+
+
+def test_peace_workbook_skips_invalid_values_once_per_row():
+    day = datetime(2026, 8, 18, 9)
+    station = settings.VISIT_SOURCE_POLICE_NAME
+    good = ["000000200001010013", day, "合成地点", "", station]
+    workbook = read_code_summary_workbook("peace", code_workbook([
+        ["000000200001000013", "无效时间", "合成地点", "", station],
+        [0, day, "合成地点", "", station],
+        [good[0], "2026-08-18", *good[2:]],
+        [good[0], day, "合" * 256, "", station],
+        [None],
+        good,
+    ]))
+    assert workbook.invalid_count == 4
+    assert [row["idCard"] for row in workbook.rows] == [good[0]]
+
+
+@pytest.mark.asyncio
+async def test_all_invalid_workbook_leaves_existing_summary_untouched():
+    day = date(2026, 8, 18)
+    station = settings.VISIT_SOURCE_POLICE_NAME
+    content = code_workbook([["000000200001000013", "2026-08-18 09:00:00", "合成地点", "", station]])
+    conn = FakeConnection()
+    conn.versions["peace", day] = 3
+    with pytest.raises(HTTPException) as exc:
+        await import_code_summary("peace", UploadFile(BytesIO(content), filename="synthetic.xlsx"),
+                                  Request({"type": "http", "headers": []}), {"id": 1}, conn)
+    assert exc.value.status_code == 400
+    assert "无效 1 条" in exc.value.detail
+    assert conn.versions == {("peace", day): 3}
+    assert not conn.executed_sql
 
 
 @pytest.mark.asyncio
@@ -563,24 +595,30 @@ async def test_peace_file_import_appends_only_covered_days_and_audits_counts(mon
     rows = [
         ["000000200001010013", datetime(2026, 8, 18, 9), "合成测试场所", "", station],
         ["000000200001010013", "2026-08-18 10:00:00", "合成测试场所", "流口未登记", station],
+        ["000000200001000013", datetime(2026, 8, 19, 9), "合成测试场所", "", station],
         ["000000200001010021", datetime(2026, 8, 20, 9), "合成测试场所", "", station],
     ]
     request = Request({"type": "http", "headers": []})
     user = {"id": 1}
-    bad_file = UploadFile(BytesIO(code_workbook([[*rows[0][:-1], "其他单位"]])), filename="synthetic.xlsx")
+    bad_file = UploadFile(BytesIO(code_workbook([rows[0], [*rows[2][:-1], "其他单位"]])), filename="synthetic.xlsx")
     with pytest.raises(HTTPException) as exc:
         await import_code_summary("peace", bad_file, request, user, conn)
     assert exc.value.status_code == 400
+    assert "不属于" in exc.value.detail
     assert conn.commit_count == 0
     assert not conn.snapshots
 
     file = UploadFile(BytesIO(code_workbook(rows)), filename="synthetic.xlsx")
     result = await import_code_summary("peace", file, request, user, conn)
     assert result == {
-        "run_id": 1, "status": "success", "start_date": "2026-08-18", "end_date": "2026-08-20",
-        "days": 2, "raw_count": 3, "valid_count": 2, "duplicate_count": 1, "unclassified_count": 0,
+        "run_id": 1, "status": "warning", "start_date": "2026-08-18", "end_date": "2026-08-20",
+        "days": 2, "raw_count": 4, "valid_count": 2, "duplicate_count": 1, "unclassified_count": 0,
+        "invalid_count": 1,
     }
     assert conn.run_params[5] == "file:xlsx"
+    summary = json.loads(conn.run_params[13])
+    assert summary["invalid_count"] == 1
+    assert rows[2][0] not in conn.run_params[13]
     assert conn.versions["peace", absent_date] == 3
     assert [snapshot[1] for snapshot in conn.snapshots] == [date(2026, 8, 18), date(2026, 8, 20)]
     assert any(sql.startswith("INSERT INTO _admin_audit_log") for sql in conn.executed_sql)
@@ -609,7 +647,7 @@ def test_peace_window_export_accepts_original_headers(with_blank_row):
         content = code_workbook([[None], headers, row], headers=None)
     else:
         content = code_workbook([row], headers)
-    assert read_code_summary_workbook("peace", content) == [{
+    assert read_code_summary_workbook("peace", content).rows == [{
         "idCard": row[1], "location": "滨湖所接警大厅", "jgmc": station,
         "comparisonTime": datetime(2026, 8, 18, 9), "population": "流口未登记",
         "updateDate": datetime(2026, 8, 18, 10),
@@ -630,7 +668,7 @@ def test_peace_window_export_includes_first_row_and_only_import_fields(source_ch
     second[2] = "合成联系方式二"
     second[8] = "2026-08-18 10:00:00"
     content = code_workbook([raw_row, second], headers=None)
-    rows = read_code_summary_workbook("peace", content)
+    rows = read_code_summary_workbook("peace", content).rows
     assert len(rows) == 2
     assert rows[0] == {
         "idCard": raw_row[1], "location": "滨湖所接警大厅", "jgmc": station,
@@ -642,11 +680,11 @@ def test_peace_window_export_includes_first_row_and_only_import_fields(source_ch
     assert result["duplicate_count"] == 1
     assert result["location_counts"][0]["display_name"] == "滨湖所接警大厅"
 
-    with pytest.raises(CodeSummaryError, match="第 1 行的比对时间"):
+    with pytest.raises(CodeSummaryError, match="无效 1 条"):
         read_code_summary_workbook("peace", code_workbook([[*raw_row[:8], "坏时间", *raw_row[9:]]], headers=None))
-    with pytest.raises(CodeSummaryError, match="第 2 行的身份证号无效"):
-        bad_identity = [raw_row[0], "不完整证件", *raw_row[2:]]
-        read_code_summary_workbook("peace", code_workbook([[None], bad_identity], headers=None))
+    bad_identity = [raw_row[0], "不完整证件", *raw_row[2:]]
+    mixed = read_code_summary_workbook("peace", code_workbook([[None], bad_identity, raw_row], headers=None))
+    assert mixed.invalid_count == len(mixed.rows) == 1
     with pytest.raises(CodeSummaryError) as exc:
         read_code_summary_workbook("manager", content)
     assert exc.value.code == "missing_header"
@@ -667,6 +705,7 @@ async def test_manager_file_import_uses_manager_aggregation_and_preserves_peace_
         ["000000200001010013", "2026-08-18 09:00:00", "合成管家甲", "流口已登记", station],
         ["000000200001010013", "2026-08-18 10:00:00", "合成管家乙", "流口未登记", station],
         ["000000200001010021", "2026-08-18 11:00:00", "合成管家乙", "流口已登记", station],
+        ["000000200001000013", "2026-08-18 12:00:00", "合成管家乙", "流口已登记", station],
     ]
     if original_export:
         headers = [
@@ -688,7 +727,9 @@ async def test_manager_file_import_uses_manager_aggregation_and_preserves_peace_
     request = Request({"type": "http", "headers": []})
     file = UploadFile(BytesIO(code_workbook(rows, headers)), filename="synthetic.xlsx")
     result = await import_code_summary("manager", file, request, {"id": 1}, conn)
-    assert result["raw_count"] == 3
+    assert result["raw_count"] == 4
+    assert result["status"] == "warning"
+    assert result["invalid_count"] == 1
     assert result["valid_count"] == 2
     assert result["duplicate_count"] == 1
     assert conn.versions == {("peace", day): 3, ("manager", day): 1}
