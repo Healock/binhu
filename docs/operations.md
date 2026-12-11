@@ -1789,6 +1789,14 @@ python -m migrations.photo_sheet_retirement verify
 
 ## Production 固定维护入口
 
+指令核查读取切换的应急停用由服务器本机 root 通过现有维护脚本执行：
+`/usr/local/sbin/binhu-maintenance task-read-model deactivate <PRD-run-id> confirm-task-read-model-deactivate`。
+它核对后端运行编号、镜像和在线汇总开关，只将 `BINHU_TASK_READ_MODEL_ENABLED` 改为 `false`，
+使用原镜像单独重建 Backend，再检查健康、Production 身份和开关读回。此操作不依赖 Kafka 或 Flink，
+不清理 Redis 派生数据；后台健康和路由状态检查之外，仍需登录验证指令核查回到 MySQL 读取。
+该命令不开放给远程发布账号。证据记录在 `task-read-model-deactivate/<PRD-run-id>/attempt-*`。
+如重建或探测失败，保留关闭开关的配置和本次失败记录，排除后端故障后再执行停用核验。
+
 部门归位、照片退役、单组房屋户号归并，以及资源维护时短暂停启 Production Backend/MySQL，都通过 GitHub `Production maintenance` 工作流进入生产，不能直接 SSH、执行临时 SQL 或手工拼接命令。各操作共用固定入口，但证据目录、数据库范围和确认口令彼此隔离：
 
 ```text

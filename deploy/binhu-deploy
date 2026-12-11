@@ -122,6 +122,7 @@ fi
 
 if [[ "${1:-}" == "production-maintenance" ]]; then
   [[ $# -ge 4 && $# -le 9 ]] || fail "production-maintenance requires operation, phase and run id"
+  [[ "$2" != task-read-model ]] || fail "task read-model deactivation requires the local root maintenance entry"
   [[ -x /usr/local/sbin/binhu-maintenance ]] || fail "production maintenance contract is not installed"
   if [[ "$2" == "pause-production" || "$2" == "resume-production" ]]; then
     [[ "$3" == execute && "$4" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$ ]] || \

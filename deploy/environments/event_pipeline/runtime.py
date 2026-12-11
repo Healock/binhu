@@ -55,16 +55,15 @@ def configuration(environ=None, *, require_task_event_key: bool = True):
               or env.get("STAGING_RUN_ID") or env.get("PRODUCTION_RUN_ID", ""))
     validate_identity(environment, run_id)
     if environment == "production":
+        from .production_redis import BRIDGE_USER, FLINK_USER, STREAM_KEY, valid_connection_url
+
         backend_url = env.get("BACKEND_REDIS_URL", "")
-        backend_redis = urlsplit(backend_url)
+        redis_user = FLINK_USER if require_task_event_key else BRIDGE_USER
         event_key = env.get("TASK_EVENT_ENCRYPTION_KEY", "")
         if (env.get("KAFKA_BOOTSTRAP_SERVERS") != "production-kafka:9092"
-                or backend_redis.scheme != "redis"
-                or backend_redis.hostname != "redis"
-                or backend_redis.port != 6379 or backend_redis.path != "/0"
-                or not backend_redis.password or backend_redis.query or backend_redis.fragment
+                or not valid_connection_url(backend_url, user=redis_user)
                 or (require_task_event_key and len(event_key.encode("utf-8")) < 32)
-                or env.get("BACKEND_REDIS_STREAM_KEY", "binhu:events") != "binhu:events"):
+                or env.get("BACKEND_REDIS_STREAM_KEY", STREAM_KEY) != STREAM_KEY):
             raise ValueError("fixed Production Kafka and Backend Redis identity required")
         return {
             "APP_ENVIRONMENT": environment, "RUN_ID": run_id,
@@ -72,7 +71,7 @@ def configuration(environ=None, *, require_task_event_key: bool = True):
             "TOPIC": topic_for(environment),
             "KAFKA_BOOTSTRAP_SERVERS": "production-kafka:9092",
             "BACKEND_REDIS_URL": backend_url,
-            "BACKEND_REDIS_STREAM_KEY": "binhu:events",
+            "BACKEND_REDIS_STREAM_KEY": STREAM_KEY,
             "TASK_EVENT_ENCRYPTION_KEY": event_key,
         }
     targets = ({

@@ -28,6 +28,26 @@ SERVICE_CONTROL_LOADER.exec_module(SERVICE_CONTROL)
 
 
 class ProductionMaintenanceContractTests(unittest.TestCase):
+    def test_task_read_model_deactivation_only_edits_one_canonical_setting(self) -> None:
+        before = (b"# retained\r\nBINHU_TASK_READ_MODEL_ENABLED=true\r\n"
+                  b"BINHU_TASK_READ_MODEL_RUN_ID=PRD-example\r\n"
+                  b"BINHU_ONLINE_SUMMARY_FACT_OUTBOX_ENABLED=false\r\n")
+        after = before.replace(b"MODEL_ENABLED=true", b"MODEL_ENABLED=false")
+        self.assertEqual(SERVICE_CONTROL.disable_read_model_env(before), after)
+        self.assertEqual(SERVICE_CONTROL.disable_read_model_env(after), after)
+        for value in (b"OTHER=true\n", before + b" export BINHU_TASK_READ_MODEL_ENABLED:false\n",
+                      before.replace(b"ENABLED=true", b"ENABLED=true # ambiguous\n", 1)):
+            with self.subTest(value=value), self.assertRaises(SERVICE_CONTROL.ServiceControlError):
+                SERVICE_CONTROL.disable_read_model_env(value)
+
+    def test_task_read_model_deactivation_cannot_use_remote_deploy_gateway(self) -> None:
+        deploy = (ROOT / "deploy/binhu-deploy").read_text(encoding="utf-8")
+        gateway = (ROOT / "deploy/binhu-deploy-gateway").read_text(encoding="utf-8")
+        maintenance = (ROOT / "deploy/binhu-maintenance").read_text(encoding="utf-8")
+        self.assertIn('[[ "$2" != task-read-model ]]', deploy)
+        self.assertNotIn("task-read-model", gateway)
+        self.assertIn('exec /usr/local/libexec/binhu-production-service-control task-read-model-deactivate', maintenance)
+
     def test_workflow_has_registered_operations_and_fixed_identity_phase(self) -> None:
         workflow = (ROOT / ".github/workflows/production-maintenance.yml").read_text(
             encoding="utf-8"

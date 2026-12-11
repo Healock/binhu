@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -41,6 +42,19 @@ BACKUP_ROOT = Path(os.environ.get(
 PROJECT_DIR = Path(os.environ.get("BINHU_PROJECT_DIR", "/root/binhu"))
 PROJECT_NAME = os.environ.get("BINHU_COMPOSE_PROJECT_NAME", "binhu")
 API_BASE = "http://127.0.0.1:37125"
+
+
+def disable_read_model_env(current: bytes) -> bytes:
+    """Edit one canonical dotenv assignment, preserving all other bytes."""
+    equivalents = re.findall(
+        rb"(?m)^[ \t]*(?:export[ \t]+)?BINHU_TASK_READ_MODEL_ENABLED[ \t]*[=:][^\r\n]*", current,
+    )
+    if len(equivalents) != 1 or equivalents[0] not in {
+        b"BINHU_TASK_READ_MODEL_ENABLED=true", b"BINHU_TASK_READ_MODEL_ENABLED=false",
+    }:
+        raise ServiceControlError("production_read_model_dotenv_assignment_invalid")
+    return re.sub(rb"(?m)^BINHU_TASK_READ_MODEL_ENABLED=true(?=\r?$)",
+                  b"BINHU_TASK_READ_MODEL_ENABLED=false", current, count=1)
 
 
 class ServiceControlError(RuntimeError):
@@ -328,6 +342,113 @@ class ProductionServiceControl:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return lock
 
+    def task_read_model_backend(self, run_id: str) -> dict:
+        try:
+            payload, = json.loads(self.command("docker", "inspect", "--type", "container", "binhu-backend").stdout)
+            config = payload["Config"]
+            labels = config["Labels"]
+            env = config["Env"]
+            identity = payload["Image"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ServiceControlError("production_container_identity_unreadable") from exc
+        if (payload.get("Name") != "/binhu-backend"
+                or labels.get("com.docker.compose.project") != "binhu"
+                or labels.get("com.docker.compose.service") != "backend"
+                or "APP_ENVIRONMENT=production" not in env
+                or f"TASK_READ_MODEL_RUN_ID={run_id}" not in env
+                or "ONLINE_SUMMARY_FACT_OUTBOX_ENABLED=false" not in env
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity)):
+            raise ServiceControlError("production_read_model_identity_mismatch")
+        flags = [value for value in env if value.startswith("TASK_READ_MODEL_ENABLED=")]
+        if flags not in (["TASK_READ_MODEL_ENABLED=false"], ["TASK_READ_MODEL_ENABLED=true"]):
+            raise ServiceControlError("production_read_model_container_flag_invalid")
+        return {"image_id": identity, "read_model_enabled": flags[0].endswith("=true")}
+
+    def _rollback_compose(self, *args: str, env_path: Path | None = None) -> subprocess.CompletedProcess:
+        env_path = env_path if env_path is not None else self.project_dir / ".env"
+        try:
+            result = self.run(
+                ("docker", "compose", "--project-directory", str(self.project_dir),
+                 "--env-file", str(env_path), "-f", str(self.project_dir / "docker-compose.yml"),
+                 "-p", "binhu", *args),
+                env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root"},
+                capture_output=True, text=True, check=False, timeout=90,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ServiceControlError("production_read_model_compose_failed") from exc
+        if result.returncode:
+            raise ServiceControlError("production_read_model_compose_failed")
+        return result
+
+    def deactivate_task_read_model(self, run_id: str, confirmation: str) -> dict:
+        import fcntl
+
+        if not re.fullmatch(r"PRD-[A-Za-z0-9_-]{1,48}", run_id) or confirmation != "confirm-task-read-model-deactivate":
+            raise ServiceControlError("production_read_model_deactivate_contract_invalid")
+        if self.project_name != "binhu" or self.project_dir != Path("/root/binhu"):
+            raise ServiceControlError("production_read_model_project_mismatch")
+        with open("/run/lock/binhu-deploy.lock", "a", encoding="utf-8") as release_lock, self.acquire_lock():
+            fcntl.flock(release_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = self.task_read_model_backend(run_id)
+            env_path = self.project_dir / ".env"
+            compose_path = self.project_dir / "docker-compose.yml"
+            if any(p.is_symlink() or not p.is_file() or p.stat().st_uid != 0
+                   or p.stat().st_mode & 0o022 for p in (env_path, compose_path)):
+                raise ServiceControlError("production_read_model_project_files_invalid")
+            current = env_path.read_bytes()
+            updated = disable_read_model_env(current)
+            tagged = self.command("docker", "image", "inspect", "--format", "{{.Id}}", "binhu-backend").stdout.strip()
+            if tagged != before["image_id"]:
+                raise ServiceControlError("production_read_model_image_mismatch")
+            root = self.evidence_root / "task-read-model-deactivate" / run_id
+            root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            evidence = Path(tempfile.mkdtemp(prefix="attempt-", dir=root))
+            self.write_json_once(evidence / "before.json", {"run_id": run_id, **before})
+            temporary = None
+            try:
+                fd, temporary = tempfile.mkstemp(prefix=".read-model-", dir=env_path.parent)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(updated)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                rendered = json.loads(self._rollback_compose(
+                    "config", "--format", "json", env_path=Path(temporary),
+                ).stdout)
+                backend = rendered["services"]["backend"]
+                env = backend["environment"]
+                if (backend.get("image") != "binhu-backend" or backend.get("container_name") != "binhu-backend"
+                        or env.get("APP_ENVIRONMENT") != "production"
+                        or env.get("TASK_READ_MODEL_ENABLED") != "false"
+                        or env.get("TASK_READ_MODEL_RUN_ID") != run_id
+                        or env.get("ONLINE_SUMMARY_FACT_OUTBOX_ENABLED") != "false"):
+                    raise ServiceControlError("production_read_model_effective_compose_mismatch")
+                if updated != current:
+                    os.replace(temporary, env_path)
+                self._rollback_compose("up", "-d", "--no-deps", "--no-build", "--pull", "never",
+                                       "--force-recreate", "backend")
+                deadline = self.monotonic() + 120
+                while True:
+                    try:
+                        probe = self.probe_application()
+                        break
+                    except ServiceControlError:
+                        if self.monotonic() >= deadline:
+                            raise
+                        self.sleep(3)
+                after = self.task_read_model_backend(run_id)
+                if after["image_id"] != before["image_id"] or after["read_model_enabled"]:
+                    raise ServiceControlError("production_read_model_deactivate_readback_failed")
+                result = {"environment": "production", "run_id": run_id, **after, **probe}
+                self.write_json_once(evidence / "result.json", result)
+                return result
+            except (ServiceControlError, OSError, ValueError, KeyError, TypeError) as exc:
+                code = exc.code if isinstance(exc, ServiceControlError) else "production_read_model_deactivate_failed"
+                self.write_json_once(evidence / "failure.json", {"run_id": run_id, "error_code": code})
+                raise ServiceControlError(code) from None
+            finally:
+                if temporary is not None:
+                    Path(temporary).unlink(missing_ok=True)
+
     def prepare_dirs(self, operation: str, run_id: str) -> tuple[Path, Path]:
         evidence = self.evidence_root / operation / run_id
         backup = self.backup_root / f"maintenance-pause-production-{run_id}"
@@ -543,10 +664,15 @@ def main(argv: list[str]) -> int:
             result = controller.pause(run_id, confirmation)
         elif operation == "resume-production":
             result = controller.resume(run_id, pause_run_id, confirmation)
+        elif operation == "task-read-model-deactivate" and not pause_run_id:
+            result = controller.deactivate_task_read_model(run_id, confirmation)
         else:
             raise ServiceControlError("unsupported_operation")
     except ServiceControlError as exc:
         print(json.dumps({"accepted": False, "error_code": exc.code}, sort_keys=True))
+        return 1
+    except OSError:
+        print(json.dumps({"accepted": False, "error_code": "production_service_control_io_failed"}, sort_keys=True))
         return 1
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0

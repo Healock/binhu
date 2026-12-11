@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import quote
 
 from .domain_pipeline import DomainPipelineOrchestrator
 from .identity import validate_identity
+from .production_redis import (
+    BRIDGE_USER, FLINK_USER, PIPELINE_NETWORK, PIPELINE_PROJECT, REDIS_NETWORK, STREAM_KEY, connection_url,
+)
 
 
-PROJECT = "binhu-production-event-pipeline"
-INTERNAL_NETWORK = PROJECT + "_internal"
-BACKEND_NETWORK = "binhu_default"
+PROJECT = PIPELINE_PROJECT
+INTERNAL_NETWORK = PIPELINE_NETWORK
 REGISTRY_TOPIC = "production.registry.storage.v1"
 DEPENDENCIES = (
     "flink-sql-connector-kafka-3.3.0-1.20.jar",
@@ -61,8 +62,8 @@ def runtime_environment(run_id: str, redis_password: str, event_key: str) -> dic
         "APP_ENVIRONMENT": "production",
         "PRODUCTION_RUN_ID": run_id,
         "KAFKA_BOOTSTRAP_SERVERS": "production-kafka:9092",
-        "BACKEND_REDIS_URL": "redis://:" + quote(redis_password, safe="") + "@redis:6379/0",
-        "BACKEND_REDIS_STREAM_KEY": "binhu:events",
+        "BACKEND_REDIS_URL": connection_url(FLINK_USER, redis_password),
+        "BACKEND_REDIS_STREAM_KEY": STREAM_KEY,
         "TASK_EVENT_ENCRYPTION_KEY": event_key,
     }
 
@@ -76,8 +77,8 @@ def bridge_environment(run_id: str, redis_password: str) -> dict[str, str]:
         "APP_ENVIRONMENT": "production",
         "PRODUCTION_RUN_ID": run_id,
         "KAFKA_BOOTSTRAP_SERVERS": "production-kafka:9092",
-        "BACKEND_REDIS_URL": "redis://:" + quote(redis_password, safe="") + "@redis:6379/0",
-        "BACKEND_REDIS_STREAM_KEY": "binhu:events",
+        "BACKEND_REDIS_URL": connection_url(BRIDGE_USER, redis_password),
+        "BACKEND_REDIS_STREAM_KEY": STREAM_KEY,
     }
 
 
@@ -90,7 +91,7 @@ def pipeline_sql(run_id: str) -> str:
         "APP_ENVIRONMENT": "production",
         "PRODUCTION_RUN_ID": run_id,
         "KAFKA_BOOTSTRAP_SERVERS": "production-kafka:9092",
-        "BACKEND_REDIS_URL": "redis://:render-only@redis:6379/0",
+        "BACKEND_REDIS_URL": connection_url(FLINK_USER, "render-only"),
         "TASK_EVENT_ENCRYPTION_KEY": "render-only-event-key-value-1234567890",
     })
 
@@ -178,7 +179,7 @@ def compose(images: dict[str, str], run_id: str) -> dict[str, Any]:
         "production-bridge": {
             **common,
             "image": images["worker"],
-            "networks": ["internal", "backend"],
+            "networks": ["internal", "redis-access"],
             "env_file": ["bridge.env"],
             "volumes": [worker_code_mount],
             "mem_limit": "192m", "memswap_limit": "256m", "cpus": 0.25,
@@ -253,7 +254,7 @@ def compose(images: dict[str, str], run_id: str) -> dict[str, Any]:
     services["taskmanager"] = {
         **flink_common, "command": ["taskmanager"],
         "env_file": ["runtime.env"],
-        "networks": ["internal", "backend"],
+        "networks": ["internal", "redis-access"],
         "mem_limit": "2048m", "memswap_limit": "2304m", "cpus": 1.5,
         "healthcheck": {
             "test": ["CMD-SHELL", "curl -fsS http://jobmanager:8081/taskmanagers | grep -Eq '\"freeSlots\"[[:space:]]*:[[:space:]]*[1-9]'"],
@@ -299,7 +300,7 @@ def compose(images: dict[str, str], run_id: str) -> dict[str, Any]:
         "services": services,
         "networks": {
             "internal": {"name": INTERNAL_NETWORK, "internal": True},
-            "backend": {"name": BACKEND_NETWORK, "external": True},
+            "redis-access": {"name": REDIS_NETWORK, "external": True},
         },
         "volumes": {"kafka-data": {}, "flink-checkpoints": {}},
         "x-binhu-contract": {

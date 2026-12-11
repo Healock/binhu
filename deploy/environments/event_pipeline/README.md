@@ -43,6 +43,16 @@ Production 不启动第二个 MySQL Outbox relay，不带派生 MySQL/Redis；Ka
 单 broker 不具备节点级高可用，
 必须在 Staging 验证和资源核算通过后再按维护流程部署。
 
+生产候选的 Bridge 和 Flink TaskManager 使用独立的 `binhu-production-task-read-model-redis`
+内部网络；现有 Redis 以 `redis` 别名接入，MySQL、应用 Backend 和其他容器不得接入。
+Redis ACL 保留应用原有 `default` 规则，为 Bridge 和 Flink 各配一个不同的凭据。Bridge 只处理
+`binhu:events` 和本轮传输状态；Flink 只访问本轮投影、索引及 checkpoint 键。Redis ACL 以 Stream
+键授权，不能限定到特定消费组。上线前须验证 ACL 的持久化、Redis 重启后的应用访问，以及管道连接
+MySQL、访问无关键空间和旧运行键时被拒绝。`production_redis.verify_access_network` 对实际 Docker
+inspect 结果核对网络和成员身份，拒绝 Bridge 或 TaskManager 连入现有应用网络。启用 Redis
+`aclfile` 会取代 `requirepass` 的隐式默认账号配置，因此须从现有默认账号规则生成 ACL 文件，
+先在同版本的隔离 Redis 里核对文件加载及原密码，再验证重启持久性。静态候选定义不会创建网络或修改 ACL。
+
 生产候选提供独立运行环境文件：bridge 仅有 Kafka/Redis 传输凭据，不持有任务解密密钥；
 Schema Registry 初始化容器只持有 Production 环境与运行编号；只有 Flink TaskManager 需要
 任务事件密钥与 Backend Redis 凭据。bridge 和 schema 初始化容器都以只读方式挂载候选

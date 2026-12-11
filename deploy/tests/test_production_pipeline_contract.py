@@ -21,6 +21,9 @@ from deploy.environments.event_pipeline.production_compose import (
     runtime_environment as production_runtime_environment,
 )
 from deploy.environments.event_pipeline.business_bridge import run_production
+from deploy.environments.event_pipeline.production_redis import (
+    BRIDGE_USER, FLINK_USER, REDIS_NETWORK, acl_file, acl_rules, verify_access_network,
+)
 from deploy.environments.event_pipeline.runtime import (
     backend_relay_configuration,
     configuration,
@@ -29,7 +32,7 @@ from deploy.environments.event_pipeline.runtime import (
 
 RUN_ID = "PRD-rollout-20261114"
 EVENT_KEY = "x" * 48
-REDIS_URL = "redis://:synthetic-password@redis:6379/0"
+REDIS_URL = "redis://binhu-task-flink:synthetic-password@redis:6379/0"
 
 
 def production_runtime():
@@ -62,11 +65,14 @@ def test_production_runtime_fences_run_kafka_and_backend_redis_identity():
         configuration({**runtime, "BACKEND_REDIS_URL": "redis://:synthetic-password@environment-redis:6379/0"})
     with pytest.raises(ValueError, match="Production Kafka"):
         configuration({**runtime, "BACKEND_REDIS_STREAM_KEY": "staging:events"})
-    bridge_runtime = dict(runtime)
-    bridge_runtime.pop("TASK_EVENT_ENCRYPTION_KEY")
+    bridge_runtime = production_bridge_environment(RUN_ID, "synthetic-bridge-password")
     assert configuration(bridge_runtime, require_task_event_key=False)["RUN_ID"] == RUN_ID
     with pytest.raises(ValueError, match="Production Kafka"):
-        configuration(bridge_runtime)
+        configuration({**bridge_runtime, "TASK_EVENT_ENCRYPTION_KEY": EVENT_KEY})
+    with pytest.raises(ValueError, match="Production Kafka"):
+        configuration(runtime, require_task_event_key=False)
+    with pytest.raises(ValueError, match="Production Kafka"):
+        configuration({**runtime, "BACKEND_REDIS_URL": REDIS_URL.replace(FLINK_USER, "default")})
 
 
 def test_production_does_not_start_a_second_backend_outbox_relay():
@@ -130,12 +136,18 @@ def test_production_compose_reuses_backend_redis_without_derived_datastores():
         "register-production-schema",
     }
     assert "mysql" not in services and "redis" not in services
-    assert spec["networks"]["backend"] == {"name": "binhu_default", "external": True}
-    assert services["production-bridge"]["networks"] == ["internal", "backend"]
+    assert spec["networks"]["redis-access"] == {
+        "name": "binhu-production-task-read-model-redis", "external": True,
+    }
+    assert {name for name, service in services.items() if "redis-access" in service["networks"]} == {
+        "production-bridge", "taskmanager",
+    }
+    assert all(set(service["networks"]) <= {"internal", "redis-access"} for service in services.values())
+    assert services["production-bridge"]["networks"] == ["internal", "redis-access"]
     assert services["production-bridge"]["env_file"] == ["bridge.env"]
     for worker in ("production-bridge", "register-production-schema"):
         assert services[worker]["volumes"] == ["./code:/opt/dev-pipeline/event_pipeline:ro"]
-    assert services["taskmanager"]["networks"] == ["internal", "backend"]
+    assert services["taskmanager"]["networks"] == ["internal", "redis-access"]
     assert services["taskmanager"]["env_file"] == ["runtime.env"]
     assert services["jobmanager"]["networks"] == ["internal"]
     submitter = services["submit-production-flink-job"]
@@ -178,11 +190,83 @@ def test_production_runtime_environment_is_fixed_and_encodes_redis_password():
     assert env["BACKEND_REDIS_STREAM_KEY"] == "binhu:events"
     assert "synthetic%3A%40%2Fsecret" in env["BACKEND_REDIS_URL"]
     assert env["TASK_EVENT_ENCRYPTION_KEY"] == EVENT_KEY
-    bridge_env = production_bridge_environment(RUN_ID, "synthetic:@/secret")
+    bridge_env = production_bridge_environment(RUN_ID, "synthetic-bridge-password")
     assert "TASK_EVENT_ENCRYPTION_KEY" not in bridge_env
-    assert bridge_env["BACKEND_REDIS_URL"] == env["BACKEND_REDIS_URL"]
+    assert bridge_env["BACKEND_REDIS_URL"].startswith(f"redis://{BRIDGE_USER}:")
+    assert env["BACKEND_REDIS_URL"].startswith(f"redis://{FLINK_USER}:")
     with pytest.raises(ValueError, match="credentials"):
         production_runtime_environment(RUN_ID, "", EVENT_KEY)
+
+
+def test_production_redis_acl_is_role_and_run_scoped():
+    password = "synthetic-secret"
+    bridge, flink = (" ".join(acl_rules(RUN_ID, role, password)) for role in (BRIDGE_USER, FLINK_USER))
+    assert "(~binhu:events +xgroup|create +xautoclaim +xreadgroup +xack)" in bridge
+    assert "+eval" not in bridge and "+setex" not in bridge
+    assert "+eval" in flink and f"(~binhu:task-rm:v4:production:{RUN_ID}:flink-checkpoint +setex)" in flink
+    assert f"~binhu:task-rm:v1:production:{RUN_ID}:view-state:*" in flink
+    assert "binhu:events" not in flink and ":transport-" not in flink
+    for policy in (bridge, flink):
+        assert not any(token in policy for token in (password, "~*", "+@all", "+flushall", "+config"))
+    with pytest.raises(ValueError):
+        acl_rules("STG-20261211-01", BRIDGE_USER, password)
+    with pytest.raises(ValueError):
+        acl_rules(RUN_ID, "default", password)
+
+
+def test_production_acl_file_preserves_application_user_and_rejects_shared_credentials():
+    application_password = "synthetic-application-password"
+    application_hash = hashlib.sha256(application_password.encode()).hexdigest()
+    default = "user default on #" + application_hash + " ~* &* +@all"
+    generated = acl_file(RUN_ID, default, "synthetic-bridge", "synthetic-flink").splitlines()
+    assert generated[0] == default
+    assert generated[1].startswith(f"user {BRIDGE_USER} on #")
+    assert generated[2].startswith(f"user {FLINK_USER} on #")
+    assert not any("reset" in line for line in generated)
+    with pytest.raises(ValueError, match="distinct"):
+        acl_file(RUN_ID, default, "synthetic-bridge", "synthetic-bridge")
+    with pytest.raises(ValueError, match="application credential"):
+        acl_file(RUN_ID, default, "synthetic-bridge", application_password)
+    with pytest.raises(ValueError, match="rule invalid"):
+        acl_file(RUN_ID, "user default on nopass ~* &* +@all", "synthetic-bridge", "synthetic-flink")
+
+
+def test_production_redis_network_inspection_rejects_actual_routes_to_application_mysql():
+    from copy import deepcopy
+
+    project = "binhu-production-event-pipeline"
+    members = (
+        ("binhu-redis", "binhu", "redis", "binhu_default"),
+        (project + "-production-bridge-1", project, "production-bridge", project + "_internal"),
+        (project + "-taskmanager-1", project, "taskmanager", project + "_internal"),
+    )
+    containers = {
+        name: {
+            "Id": f"synthetic-{service}", "Name": "/" + name, "State": {"Running": True},
+            "Config": {"Labels": {"com.docker.compose.project": service_project, "com.docker.compose.service": service,
+                                  "binhu.environment": "production", "binhu.run_id": RUN_ID}},
+            "NetworkSettings": {"Networks": {original_network: {}, REDIS_NETWORK: {"Aliases": ["redis"]}}},
+        }
+        for name, service_project, service, original_network in members
+    }
+    network = {
+        "Name": REDIS_NETWORK, "Driver": "bridge", "Internal": True,
+        "Labels": {"binhu.environment": "production", "binhu.role": "task-read-model-redis"},
+        "Containers": {item["Id"]: {"Name": name} for name, item in containers.items()},
+    }
+    assert verify_access_network(RUN_ID, network, containers)["members"] == sorted(containers)
+    with pytest.raises(ValueError, match="network identity"):
+        verify_access_network(RUN_ID, {**network, "Internal": False}, containers)
+    with pytest.raises(ValueError, match="network membership"):
+        verify_access_network(RUN_ID, {
+            **network, "Containers": {**network["Containers"], "synthetic-mysql": {"Name": "binhu-mysql"}},
+        }, containers)
+    connected = deepcopy(containers)
+    connected[project + "-taskmanager-1"]["NetworkSettings"]["Networks"]["binhu_default"] = {}
+    with pytest.raises(ValueError, match="network container"):
+        verify_access_network(RUN_ID, network, connected)
+    with pytest.raises(ValueError, match="network container"):
+        verify_access_network("PRD-earlier", network, containers)
 
 
 def test_production_flink_sql_is_task_only_and_contains_no_database_or_secrets():
