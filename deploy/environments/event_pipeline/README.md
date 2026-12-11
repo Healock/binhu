@@ -57,8 +57,11 @@ inspect 结果核对网络和成员身份，拒绝 Bridge 或 TaskManager 连入
 Schema Registry 初始化容器只持有 Production 环境与运行编号；只有 Flink TaskManager 需要
 任务事件密钥与 Backend Redis 凭据。bridge 和 schema 初始化容器都以只读方式挂载候选
 `code/` 中经过校验的事件管道模块，沿用 Staging 的 worker 镜像依赖和候选代码分离方式。Kafka topics 和 Schema Registry 合同使用显式 bootstrap
-profile 初始化。部署前仍需把候选绑定到已通过 Staging 的相同不可变镜像和 JAR，并使用现有
-Production 部署/维护入口；该 Compose 模型本身尚未真实服务器验证或启用读路径。
+profile 初始化。单个 256 MiB 容器顺序创建三个主题；先确认主题建成，再注册 schema 并启动消费者。
+Flink 提交容器以非 root 身份直接运行 CLI，将日志和 planner 解包文件放在独立的临时目录。
+2026-12-11 在服务器上使用隔离网络、合成凭据和已验收的 Flink JAR 演练了起栈、Bridge 投递、
+Flink 写 Redis 投影及 checkpoint、ACL 拒绝无关键，未接入业务数据库或实际 Production Redis。
+真实部署仍需绑定相同不可变镜像和 JAR，确认真实服务网络、回填对账和业务回退。
 
 ## 操作顺序
 

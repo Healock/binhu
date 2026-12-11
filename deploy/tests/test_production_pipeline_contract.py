@@ -132,7 +132,7 @@ def test_production_compose_reuses_backend_redis_without_derived_datastores():
     assert set(services) == {
         "production-kafka", "schema-registry", "production-bridge", "jobmanager", "taskmanager",
         "submit-production-flink-job",
-        "provision-task-topic", "provision-dlq-topic", "provision-registry-topic",
+        "provision-production-topics",
         "register-production-schema",
     }
     assert "mysql" not in services and "redis" not in services
@@ -151,8 +151,12 @@ def test_production_compose_reuses_backend_redis_without_derived_datastores():
     assert services["taskmanager"]["env_file"] == ["runtime.env"]
     assert services["jobmanager"]["networks"] == ["internal"]
     submitter = services["submit-production-flink-job"]
+    assert submitter["entrypoint"] == ["/opt/flink/bin/flink"]
+    assert submitter["read_only"] is True and submitter["user"] == "9999:9999"
+    assert submitter["environment"]["FLINK_LOG_DIR"] == "/tmp"
+    assert submitter["tmpfs"] == ["/tmp:rw,noexec,nosuid,size=96m"]
     assert submitter["command"] == [
-        "/opt/flink/bin/flink", "run", "-d", "-m", "jobmanager:8081",
+        "run", "-d", "-m", "jobmanager:8081",
         "-c", "PipelineJob", "/opt/flink/usrlib/pipeline-job.jar", RUN_ID,
     ]
     assert submitter["depends_on"]["jobmanager"]["condition"] == "service_healthy"
@@ -175,7 +179,18 @@ def test_production_compose_reuses_backend_redis_without_derived_datastores():
         "production.task.read-model.v4", "production.task.read-model.dlq.v4",
     ]
     assert services["production-kafka"]["environment"]["KAFKA_DEFAULT_REPLICATION_FACTOR"] == "1"
-    assert services["provision-task-topic"]["profiles"] == ["bootstrap"]
+    provisioner = services["provision-production-topics"]
+    assert provisioner["profiles"] == ["bootstrap"]
+    assert provisioner["entrypoint"] == ["/bin/sh", "-ec"]
+    assert provisioner["mem_limit"] == "256m"
+    assert provisioner["cpus"] == 0.5
+    assert "-Xmx96m" in provisioner["environment"]["KAFKA_HEAP_OPTS"]
+    topic_commands = provisioner["command"][0].split(" && ")
+    assert len(topic_commands) == 3
+    for command, topic in zip(topic_commands, (*spec["x-binhu-contract"]["topics"],
+                                              "production.registry.storage.v1")):
+        assert f"--create --if-not-exists --topic {topic} --partitions 3 --replication-factor 1" in command
+    assert "-Xmx96m" in services["production-kafka"]["healthcheck"]["test"][2]
     assert services["register-production-schema"]["command"][-1] == "apply"
 
     with pytest.raises(ValueError, match="immutable"):

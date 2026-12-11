@@ -7,6 +7,7 @@ derived Redis, or competing MySQL relay.
 from __future__ import annotations
 
 import re
+import shlex
 from typing import Any
 
 from .domain_pipeline import DomainPipelineOrchestrator
@@ -19,6 +20,8 @@ from .production_redis import (
 PROJECT = PIPELINE_PROJECT
 INTERNAL_NETWORK = PIPELINE_NETWORK
 REGISTRY_TOPIC = "production.registry.storage.v1"
+KAFKA_CLI = "/opt/kafka/bin/kafka-topics.sh"
+KAFKA_CLI_HEAP = "-Xms32m -Xmx96m -XX:MaxMetaspaceSize=80m -XX:ActiveProcessorCount=2"
 DEPENDENCIES = (
     "flink-sql-connector-kafka-3.3.0-1.20.jar",
     "flink-connector-jdbc-3.3.0-1.20.jar",
@@ -156,8 +159,8 @@ def compose(images: dict[str, str], run_id: str) -> dict[str, Any]:
             },
             "volumes": ["kafka-data:/var/lib/kafka/data"],
             "healthcheck": {
-                "test": ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server",
-                         "127.0.0.1:9092", "--list"],
+                "test": ["CMD", "env", f"KAFKA_HEAP_OPTS={KAFKA_CLI_HEAP}", KAFKA_CLI,
+                         "--bootstrap-server", "127.0.0.1:9092", "--list"],
                 "interval": "10s", "timeout": "15s", "retries": 30,
                 "start_period": "120s",
             },
@@ -191,26 +194,25 @@ def compose(images: dict[str, str], run_id: str) -> dict[str, Any]:
         },
     }
 
-    for service_name, topic in (
-        ("provision-task-topic", event_topic),
-        ("provision-dlq-topic", dlq_topic),
-        ("provision-registry-topic", REGISTRY_TOPIC),
-    ):
-        services[service_name] = {
-            **_common(run_id),
-            "image": images["kafka"], "profiles": ["bootstrap"],
-            "networks": ["internal"], "mem_limit": "64m",
-            "memswap_limit": "96m", "cpus": 0.1,
-            "read_only": True,
-            "tmpfs": ["/tmp:rw,noexec,nosuid,size=8m"],
-            "command": [
-                "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server",
-                "production-kafka:9092", "--create", "--if-not-exists",
-                "--topic", topic, "--partitions", "3", "--replication-factor", "1",
-                "--config", "retention.ms=604800000", "--config", "min.insync.replicas=1",
-            ],
-            "depends_on": {"production-kafka": {"condition": "service_healthy"}},
-        }
+    # Run the topic commands serially; three concurrent JVMs are unnecessary
+    # and their original 64 MiB limits were too small for the accepted image.
+    topics = (event_topic, dlq_topic, REGISTRY_TOPIC)
+    topic_commands = [shlex.join([
+        KAFKA_CLI, "--bootstrap-server", "production-kafka:9092", "--create", "--if-not-exists",
+        "--topic", topic, "--partitions", "3", "--replication-factor", "1",
+        "--config", "retention.ms=604800000", "--config", "min.insync.replicas=1",
+    ]) for topic in topics]
+    services["provision-production-topics"] = {
+        **_common(run_id),
+        "image": images["kafka"], "profiles": ["bootstrap"],
+        "networks": ["internal"], "mem_limit": "256m", "memswap_limit": "256m", "cpus": 0.5,
+        "read_only": True,
+        "tmpfs": ["/tmp:rw,noexec,nosuid,size=8m"],
+        "environment": {"KAFKA_HEAP_OPTS": KAFKA_CLI_HEAP},
+        "entrypoint": ["/bin/sh", "-ec"],
+        "command": [" && ".join(topic_commands)],
+        "depends_on": {"production-kafka": {"condition": "service_healthy"}},
+    }
     services["register-production-schema"] = {
         **_common(run_id),
         "image": images["worker"], "profiles": ["bootstrap"],
@@ -271,6 +273,8 @@ def compose(images: dict[str, str], run_id: str) -> dict[str, Any]:
         "image": images["flink"], "networks": ["internal"],
         "environment": {
             "APP_ENVIRONMENT": "production", "PRODUCTION_RUN_ID": run_id,
+            "FLINK_LOG_DIR": "/tmp",
+            "JVM_ARGS": "-Xms48m -Xmx160m -XX:MaxMetaspaceSize=112m -XX:ActiveProcessorCount=2",
         },
         "volumes": [
             "./artifacts/pipeline.sql:/opt/flink/private/pipeline.sql:ro",
@@ -278,11 +282,15 @@ def compose(images: dict[str, str], run_id: str) -> dict[str, Any]:
             *[f"./artifacts/dependencies/{name}:/opt/flink/lib/{name}:ro"
               for name in DEPENDENCIES],
         ],
-        "mem_limit": "256m", "memswap_limit": "320m", "cpus": 0.25,
+        "mem_limit": "320m", "memswap_limit": "320m", "cpus": 0.5,
+        "user": "9999:9999",
+        # The image entrypoint rewrites /opt/flink/conf. The fixed CLI only
+        # needs to read that configuration and must work with a read-only root.
+        "entrypoint": ["/opt/flink/bin/flink"],
         "read_only": True,
-        "tmpfs": ["/tmp:rw,noexec,nosuid,size=8m"],
+        "tmpfs": ["/tmp:rw,noexec,nosuid,size=96m"],
         "command": [
-            "/opt/flink/bin/flink", "run", "-d", "-m", "jobmanager:8081",
+            "run", "-d", "-m", "jobmanager:8081",
             "-c", "PipelineJob", "/opt/flink/usrlib/pipeline-job.jar", run_id,
         ],
         "depends_on": {
