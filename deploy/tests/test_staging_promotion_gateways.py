@@ -265,6 +265,33 @@ class StagingTaskReadModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "staging_task_redis_capacity_contract_invalid"):
             read_model._redis_capacity_compose(compose)
 
+    def test_backfill_preserves_and_verifies_an_already_expanded_staging_redis(self):
+        redis = {"labels": {"binhu.environment": "staging"}, "networks": ["internal"],
+                 "volumes": ["redis:/data"], "mem_limit": "8192m",
+                 "command": ["redis-server", "--maxmemory", "5120mb", "--maxmemory-policy",
+                             "noeviction", "--appendonly", "yes"]}
+        compose = {"services": {"redis": redis}, "volumes": {"redis": {"name": "binhu-staging_redis"}}}
+        manifest = {"environment": "staging"}
+        with (patch.object(read_model, "_verify_redis_capacity") as verify,
+              patch.object(read_model, "_run") as run,
+              patch.object(read_model, "write_json") as record):
+            run.return_value = f"staging binhu-staging redis true {8192 * 1024 ** 2}"
+            self.assertIs(read_model._prepare_redis_capacity(Path("staging"), manifest, compose,
+                                                             Path("evidence"), "staging-backend"), manifest)
+            verify.assert_called_once_with("staging-backend", 5120)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][:2], ["docker", "inspect"])
+            record.assert_called_once_with(Path("evidence") / "redis-capacity.json", {
+                "redis_capacity_mib": 5120, "container_limit_mib": 8192, "action": "preserved",
+            })
+            run.return_value = f"staging binhu-staging redis true {6144 * 1024 ** 2}"
+            with self.assertRaisesRegex(ValueError, "staging_task_redis_container_limit_unverified"):
+                read_model._prepare_redis_capacity(Path("staging"), manifest, compose,
+                                                    Path("evidence"), "staging-backend")
+        redis["mem_limit"] = "6144m"
+        with self.assertRaisesRegex(ValueError, "staging_task_redis_capacity_unreviewed"):
+            read_model._redis_capacity_compose(compose)
+
     def test_backfill_recovers_only_the_current_bridge_with_an_existing_cursor(self):
         run = "STG-20261126-04"
         project = "binhu-staging-event-pipeline-stg-20261126-04"

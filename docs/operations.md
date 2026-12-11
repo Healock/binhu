@@ -10,7 +10,7 @@ Staging 固定迁移入口必须绑定已完成 Staging `measure` 且仍与 Dev 
 
 `migrations.task_read_model_backfill` 按来源 ID 每页最多 250 条读取，再写命令与 Outbox；不能在同一游标执行写入后继续读取旧结果集。回填仅发出加密事件，不直接填充 Redis；`task_read_model_activation measure` 用于对账，`verify` 会修改 Redis readiness 标记，应按写操作执行。 Flink Redis sink 每次完成 checkpoint 时续期当前环境和运行编号的 45 秒标记。启用对账与正常读取同时要求该标记有效；作业停止或无法完成 checkpoint 时，读接口在标记过期后返回 503。此标记用于检测 Flink 失联，切换前仍须核对 Outbox backlog 和 Kafka lag。
 
-Staging 的读路径使用现有 `Promote immutable Staging application` 工作流的 `task-read-model` 操作。先验收同一提交的应用制品和事件管道，再依次执行 `backfill`（备份当前 Staging 数据库、设置管道运行号、发出存量快照）、`measure`（只读对账）和 `activate`（对账和 checkpoint 均通过后开启 Redis 读取）。使用同一应用、制品和管道运行编号。切换异常恢复之前的应用配置，`deactivate` 可显式关闭读路径。Staging 的应用健康验收与指令核查读写、503 和恢复验收分别记录。 首次回填支持从原有 96 MiB 或 512 MiB 配置升级。主机有至少 8 GiB 可用内存时，将 Staging 应用 Redis 上限调整为 3 GiB，容器上限为 6 GiB，以容纳回填事件和两代任务索引。仅重建 Staging Redis 容器并继续使用原有 AOF 卷，核对 Redis 实际容量及应用健康，重接已有管道访问网络。配置副本和回滚结果保存在私有回填证据；恢复失败须先处理 Staging Redis，再重试回填。
+Staging 的读路径使用现有 `Promote immutable Staging application` 工作流的 `task-read-model` 操作。先验收同一提交的应用制品和事件管道，再依次执行 `backfill`（备份当前 Staging 数据库、设置管道运行号、发出存量快照）、`measure`（只读对账）和 `activate`（对账和 checkpoint 均通过后开启 Redis 读取）。使用同一应用、制品和管道运行编号。切换异常恢复之前的应用配置，`deactivate` 可显式关闭读路径。Staging 的应用健康验收与指令核查读写、503 和恢复验收分别记录。 首次回填支持从原有 96 MiB 或 512 MiB 配置升级。主机有至少 8 GiB 可用内存时，将 Staging 应用 Redis 上限调整为 3 GiB，容器上限为 6 GiB，以容纳回填事件和两代任务索引。仅重建 Staging Redis 容器并继续使用原有 AOF 卷，核对 Redis 实际容量及应用健康，重接已有管道访问网络。已有 Redis 配置达到至少 3 GiB，且容器上限比 Redis 上限高至少 3 GiB 时，核对运行中容器的身份、Redis 实际容量和禁止驱逐策略、容器内存上限；全部一致就保留配置，不重启 Redis。容量检查、配置副本和回滚结果保存在私有回填证据；恢复失败须先处理 Staging Redis，再重试回填。
 
 Staging 存量回填最多运行 4 小时，后端容器内先执行超时退出，外层 SSH 等待退出结果和投递器恢复。每 250 条提交一次。回填中断后使用同一运行编号重试，已提交的任务版本会跳过。若证据为 `transport_timeout`，先确认容器内回填进程已退出，再重试。回填期间匹配该库的投递器暂时停止，页面继续使用原读路径。
 
