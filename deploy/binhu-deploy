@@ -122,6 +122,7 @@ fi
 
 if [[ "${1:-}" == "production-maintenance" ]]; then
   [[ $# -ge 4 && $# -le 9 ]] || fail "production-maintenance requires operation, phase and run id"
+  [[ "$2" != task-read-model ]] || fail "task read-model deactivation requires the local root maintenance entry"
   [[ -x /usr/local/sbin/binhu-maintenance ]] || fail "production maintenance contract is not installed"
   if [[ "$2" == "pause-production" || "$2" == "resume-production" ]]; then
     [[ "$3" == execute && "$4" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$ ]] || \
@@ -508,6 +509,11 @@ with tarfile.open(sys.argv[1], "r:gz") as archive:
             part in {".env", ".git", "AGENTS.local.md"} for part in path.parts
         ):
             raise SystemExit("source archive contains a private path")
+        if sys.argv[2] == "source" and path.parts in {
+            ("docker-compose.override.yml",), ("docker-compose.override.yaml",),
+            ("compose.override.yml",), ("compose.override.yaml",), ("compose.yml",), ("compose.yaml",),
+        }:
+            raise SystemExit("source archive contains a server-managed Compose path")
         if sys.argv[2] == "source" and path.parts[:2] == ("frontend", "dist"):
             raise SystemExit("source archive cannot contain built frontend files")
         if sys.argv[2] == "source" and sys.argv[3] == "backend":

@@ -92,7 +92,11 @@ local function rebuild_group(token)
   redis.call('DEL', group_indexes_key)
   local canonical = redis.call('ZRANGE', members_key, 0, 0)[1]
   if not canonical then return end
-  local canonical_indexes = prefix .. ':indexes:' .. canonical
+  -- Group members are ordered by source ID, but task indexes use only task ID.
+  local separator = string.find(canonical, '|', 1, true)
+  if not separator then return end
+  local canonical_task = string.sub(canonical, separator + 1)
+  local canonical_indexes = prefix .. ':indexes:' .. canonical_task
   local task_indexes = redis.call('SMEMBERS', canonical_indexes)
   for _, key in ipairs(task_indexes) do
     local group_index = string.gsub(key, ':idx:', ':gidx:')

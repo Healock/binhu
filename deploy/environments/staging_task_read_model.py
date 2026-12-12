@@ -27,6 +27,7 @@ PIPELINE_STATE = Path("/var/lib/binhu-staging-event-pipeline")
 ACTIONS = frozenset({"backfill", "measure", "activate", "deactivate"})
 REDIS_CAPACITY_MIB = 3072
 REDIS_CONTAINER_LIMIT_MIB = 6144
+REDIS_HEADROOM_MIB = REDIS_CONTAINER_LIMIT_MIB - REDIS_CAPACITY_MIB
 BACKFILL_TIMEOUT_SECONDS = 4 * 60 * 60
 BACKFILL_TERMINATE_GRACE_SECONDS = 15
 BACKFILL_LOCK_RETRY_DELAYS = (2, 5, 10)
@@ -306,7 +307,11 @@ def _redis_capacity_compose(compose: dict) -> dict | None:
     index = command.index("--maxmemory") + 1
     current = (command[index:index + 1], redis.get("mem_limit"))
     target = ([f"{REDIS_CAPACITY_MIB}mb"], f"{REDIS_CONTAINER_LIMIT_MIB}m")
-    if current == target:
+    capacity = re.fullmatch(r"([1-9][0-9]{0,8})mb", str((current[0] or [""])[0]))
+    limit = re.fullmatch(r"([1-9][0-9]{0,8})m", str(current[1] or ""))
+    if capacity and limit and int(capacity[1]) >= REDIS_CAPACITY_MIB:
+        if int(limit[1]) - int(capacity[1]) < REDIS_HEADROOM_MIB:
+            raise ValueError("staging_task_redis_capacity_unreviewed")
         return None
     if current not in ((["96mb"], "192m"), (["512mb"], "1024m")):
         raise ValueError("staging_task_redis_capacity_unreviewed")
@@ -337,11 +342,30 @@ def _verify_redis_capacity(backend: str, expected_mib: int) -> None:
     raise ValueError("staging_task_redis_capacity_unverified")
 
 
+def _verify_redis_container_limit(expected_mib: int) -> None:
+    identity = _run(["docker", "inspect", "--type", "container", "--format",
+                     '{{index .Config.Labels "binhu.environment"}} '
+                     '{{index .Config.Labels "com.docker.compose.project"}} '
+                     '{{index .Config.Labels "com.docker.compose.service"}} '
+                     '{{.State.Running}} {{.HostConfig.Memory}}', "binhu-staging-redis-1"], timeout=10).strip()
+    if identity != f"staging binhu-staging redis true {expected_mib * 1024 ** 2}":
+        raise ValueError("staging_task_redis_container_limit_unverified")
+
+
 def _prepare_redis_capacity(root: Path, manifest: dict, compose: dict,
                             evidence: Path, backend: str) -> dict:
     candidate = _redis_capacity_compose(compose)
     if candidate is None:
-        _verify_redis_capacity(backend, REDIS_CAPACITY_MIB)
+        command = compose["services"]["redis"]["command"]
+        capacity_mib = int(command[command.index("--maxmemory") + 1].removesuffix("mb"))
+        _verify_redis_capacity(backend, capacity_mib)
+        container_mib = int(compose["services"]["redis"]["mem_limit"].removesuffix("m"))
+        _verify_redis_container_limit(container_mib)
+        write_json(evidence / "redis-capacity.json", {
+            "redis_capacity_mib": capacity_mib,
+            "container_limit_mib": container_mib,
+            "action": "preserved",
+        })
         return manifest
     check_resources(root)
     memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())

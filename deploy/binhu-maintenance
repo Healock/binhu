@@ -21,6 +21,14 @@ valid_property_id() {
 operation="$1"
 phase="$2"
 run_id="$3"
+# Local root only. Do not register this operation in the SSH forced command.
+if [[ "$operation" == task-read-model ]]; then
+  [[ "$phase" =~ ^(install|backfill|measure|activate|deactivate)$ && $# -eq 4 && \
+    "$run_id" =~ ^PRD-[A-Za-z0-9_-]{1,48}$ && "$4" == "confirm-task-read-model-$phase" ]] \
+    || fail "invalid task read-model contract"
+  export BINHU_PROJECT_DIR BINHU_MAINTENANCE_EVIDENCE_ROOT BINHU_COMPOSE_PROJECT_NAME
+  exec /usr/local/libexec/binhu-production-service-control "task-read-model-$phase" "$run_id" "" "$4"
+fi
 case "$operation" in
   internal-department-retirement|photo-sheet-retirement|registry-property-identity|venue-photo-recovery|pause-production|resume-production) ;;
   *) fail "unsupported maintenance operation" ;;
