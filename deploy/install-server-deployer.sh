@@ -63,6 +63,11 @@ install -o root -g root -m 0644 "$script_dir/environments/__init__.py" /usr/loca
 install -o root -g root -m 0644 "$script_dir/environments/production_promotion.py" \
   "$script_dir/environments/artifact.py" "$script_dir/environments/image.py" \
   /usr/local/lib/binhu-deploy/deploy/environments/
+pipeline_source="$script_dir/environments/event_pipeline"
+pipeline_target=/usr/local/lib/binhu-deploy/deploy/environments/event_pipeline
+install -d -o root -g root -m 0755 "$pipeline_target" "$pipeline_target/services"
+install -o root -g root -m 0644 "$pipeline_source"/*.py "$pipeline_target/"
+install -o root -g root -m 0644 "$pipeline_source"/services/*.py "$pipeline_target/services/"
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$script_dir/binhu-production-service-control" \
   /usr/local/libexec/binhu-production-service-control

@@ -380,6 +380,30 @@ class ProductionServiceControl:
             raise ServiceControlError("production_read_model_compose_failed")
         return result
 
+    def _read_model_recovery_image(self, root: Path, run_id: str, closed_env_sha: str,
+                                   compose_sha: str) -> str:
+        if not root.is_dir() or root.is_symlink():
+            raise ServiceControlError("production_read_model_recovery_evidence_missing")
+        attempts = sorted(root.glob("attempt-*"), key=lambda path: path.lstat().st_mtime_ns)
+        if not attempts:
+            raise ServiceControlError("production_read_model_recovery_evidence_missing")
+        last = attempts[-1]
+        armed = last / "recovery.json"
+        if (last.is_symlink() or not last.is_dir() or armed.is_symlink() or not armed.is_file()
+                or (last / "result.json").exists()
+                or any(p.stat().st_uid != 0 or p.stat().st_mode & 0o077 for p in (root, last, armed))):
+            raise ServiceControlError("production_read_model_recovery_evidence_invalid")
+        try:
+            record = json.loads(armed.read_text(encoding="utf-8"))
+            image = record["image_id"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ServiceControlError("production_read_model_recovery_evidence_invalid") from exc
+        if (not isinstance(image, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+                or record != {"run_id": run_id, "image_id": image, "closed_env_sha256": closed_env_sha,
+                              "compose_sha256": compose_sha}):
+            raise ServiceControlError("production_read_model_recovery_evidence_mismatch")
+        return image
+
     def deactivate_task_read_model(self, run_id: str, confirmation: str) -> dict:
         import fcntl
 
@@ -389,7 +413,6 @@ class ProductionServiceControl:
             raise ServiceControlError("production_read_model_project_mismatch")
         with open("/run/lock/binhu-deploy.lock", "a", encoding="utf-8") as release_lock, self.acquire_lock():
             fcntl.flock(release_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            before = self.task_read_model_backend(run_id)
             env_path = self.project_dir / ".env"
             compose_path = self.project_dir / "docker-compose.yml"
             if any(p.is_symlink() or not p.is_file() or p.stat().st_uid != 0
@@ -397,13 +420,24 @@ class ProductionServiceControl:
                 raise ServiceControlError("production_read_model_project_files_invalid")
             current = env_path.read_bytes()
             updated = disable_read_model_env(current)
+            root = self.evidence_root / "task-read-model-deactivate" / run_id
+            closed_env_sha = hashlib.sha256(updated).hexdigest()
+            compose_sha = sha256_file(compose_path)
+            backend_exists = any(row["name"] == "binhu-backend" for row in self.container_states())
+            if backend_exists:
+                before = self.task_read_model_backend(run_id)
+            else:
+                if current != updated:
+                    raise ServiceControlError("production_read_model_recovery_requires_closed_config")
+                before = {"image_id": self._read_model_recovery_image(root, run_id, closed_env_sha, compose_sha),
+                          "read_model_enabled": False}
             tagged = self.command("docker", "image", "inspect", "--format", "{{.Id}}", "binhu-backend").stdout.strip()
             if tagged != before["image_id"]:
                 raise ServiceControlError("production_read_model_image_mismatch")
-            root = self.evidence_root / "task-read-model-deactivate" / run_id
             root.mkdir(parents=True, exist_ok=True, mode=0o700)
             evidence = Path(tempfile.mkdtemp(prefix="attempt-", dir=root))
-            self.write_json_once(evidence / "before.json", {"run_id": run_id, **before})
+            self.write_json_once(evidence / "before.json", {"run_id": run_id, **before,
+                                                           "backend_exists": backend_exists})
             temporary = None
             try:
                 fd, temporary = tempfile.mkstemp(prefix=".read-model-", dir=env_path.parent)
@@ -422,6 +456,10 @@ class ProductionServiceControl:
                         or env.get("TASK_READ_MODEL_RUN_ID") != run_id
                         or env.get("ONLINE_SUMMARY_FACT_OUTBOX_ENABLED") != "false"):
                     raise ServiceControlError("production_read_model_effective_compose_mismatch")
+                self.write_json_once(evidence / "recovery.json", {
+                    "run_id": run_id, "image_id": tagged, "closed_env_sha256": closed_env_sha,
+                    "compose_sha256": compose_sha,
+                })
                 if updated != current:
                     os.replace(temporary, env_path)
                 self._rollback_compose("up", "-d", "--no-deps", "--no-build", "--pull", "never",
@@ -448,6 +486,38 @@ class ProductionServiceControl:
             finally:
                 if temporary is not None:
                     Path(temporary).unlink(missing_ok=True)
+
+    def run_task_read_model(self, phase: str, run_id: str, confirmation: str) -> dict:
+        import fcntl
+
+        if (phase not in {"install", "backfill", "measure", "activate"}
+                or not re.fullmatch(r"PRD-[A-Za-z0-9_-]{1,48}", run_id)
+                or confirmation != f"confirm-task-read-model-{phase}"):
+            raise ServiceControlError("production_read_model_contract_invalid")
+        if self.project_name != "binhu" or self.project_dir != Path("/root/binhu"):
+            raise ServiceControlError("production_read_model_project_mismatch")
+        # The deployment installer owns this directory; do not import from
+        # the application checkout or an inherited PYTHONPATH.
+        sys.path.insert(0, "/usr/local/lib/binhu-deploy")
+        try:
+            from deploy.environments.event_pipeline.production_control import ProductionPipeline, Refused
+        except ImportError:
+            raise ServiceControlError("production_read_model_control_not_installed") from None
+        finally:
+            sys.path.pop(0)
+        with open("/run/lock/binhu-deploy.lock", "a", encoding="utf-8") as release_lock, self.acquire_lock():
+            fcntl.flock(release_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                pipeline = ProductionPipeline(self, run_id)
+                if phase == "install":
+                    return pipeline.install()
+                if phase == "backfill":
+                    return pipeline.backfill()
+                return pipeline.reconcile(activate=phase == "activate")
+            except Refused as exc:
+                raise ServiceControlError(str(exc)) from None
+            except (KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
+                raise ServiceControlError("production_read_model_phase_failed") from None
 
     def prepare_dirs(self, operation: str, run_id: str) -> tuple[Path, Path]:
         evidence = self.evidence_root / operation / run_id
@@ -666,6 +736,9 @@ def main(argv: list[str]) -> int:
             result = controller.resume(run_id, pause_run_id, confirmation)
         elif operation == "task-read-model-deactivate" and not pause_run_id:
             result = controller.deactivate_task_read_model(run_id, confirmation)
+        elif operation in {"task-read-model-install", "task-read-model-backfill", "task-read-model-measure",
+                           "task-read-model-activate"} and not pause_run_id:
+            result = controller.run_task_read_model(operation.removeprefix("task-read-model-"), run_id, confirmation)
         else:
             raise ServiceControlError("unsupported_operation")
     except ServiceControlError as exc:

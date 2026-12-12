@@ -1789,6 +1789,8 @@ python -m migrations.photo_sheet_retirement verify
 
 ## Production 固定维护入口
 
+生产指令核查只切换读取，MySQL 继续负责写入，在线汇总保持关闭。发布负责人用服务器本机 root 的现有入口 `/usr/local/sbin/binhu-maintenance task-read-model <阶段> <PRD-run-id> confirm-task-read-model-<阶段>`，在同一运行编号依次执行 `install → backfill → measure → activate`。安装先验证同应用制品的 Staging 验收和不可变镜像，备份 `OnlineData`、`PlatformData` 和原 Redis，再启动隔离管道。回填期间保持 MySQL 读取。对账须确认 Outbox、Redis Stream、Kafka 无积压，Redis 有余量且 Flink checkpoint 有效；启用前复检。启用后还需登录验证指令核查列表和详情。
+
 指令核查读取切换的应急停用由服务器本机 root 通过现有维护脚本执行：
 `/usr/local/sbin/binhu-maintenance task-read-model deactivate <PRD-run-id> confirm-task-read-model-deactivate`。
 它核对后端运行编号、镜像和在线汇总开关，只将 `BINHU_TASK_READ_MODEL_ENABLED` 改为 `false`，

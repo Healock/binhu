@@ -46,7 +46,9 @@ class ProductionMaintenanceContractTests(unittest.TestCase):
         maintenance = (ROOT / "deploy/binhu-maintenance").read_text(encoding="utf-8")
         self.assertIn('[[ "$2" != task-read-model ]]', deploy)
         self.assertNotIn("task-read-model", gateway)
-        self.assertIn('exec /usr/local/libexec/binhu-production-service-control task-read-model-deactivate', maintenance)
+        self.assertIn('exec /usr/local/libexec/binhu-production-service-control "task-read-model-$phase"', maintenance)
+        self.assertIn('^(install|backfill|measure|activate|deactivate)$', maintenance)
+        self.assertIn('"$4" == "confirm-task-read-model-$phase"', maintenance)
 
     def test_workflow_has_registered_operations_and_fixed_identity_phase(self) -> None:
         workflow = (ROOT / ".github/workflows/production-maintenance.yml").read_text(
