@@ -106,10 +106,25 @@ async def test_failed_verify_clears_both_readiness_markers(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_measure_compares_mysql_sources_with_redis_task_index(monkeypatch):
+@pytest.mark.parametrize("task_present, group_present, expected_ready", [
+    (False, False, False),
+    (True, False, False),
+    (True, True, True),
+])
+async def test_measure_requires_both_task_and_group_indexes(
+    monkeypatch, task_present, group_present, expected_ready,
+):
     environment, run_id = "development", "dev-read-model-measure"
     task_id = "t_fullchain:1"
     _, _, prefix = activation.task_read_model_keys(environment, run_id, task_id)
+    index = activation.index_key(environment, run_id, "task_type", "t_fullchain",
+                                 secret=activation.settings.TASK_EVENT_ENCRYPTION_KEY)
+    group_token = "a" * 64
+    groups_by_key = {
+        index: [task_id] if task_present else [],
+        index.replace(":idx:", ":gidx:", 1): [group_token] if group_present else [],
+        f"{prefix}:gidx:all": [group_token] if task_present else [],
+    }
     cursor = AsyncMock()
     cursor.fetchall.return_value = [(1, 1, 2, "synthetic-row")]
     mysql = MagicMock()
@@ -117,9 +132,16 @@ async def test_measure_compares_mysql_sources_with_redis_task_index(monkeypatch)
     store = MagicMock()
     store.ping = AsyncMock()
     store.get = AsyncMock(return_value=run_id)
-    store.zrange = AsyncMock(return_value=[])
+    store.zrange = AsyncMock(side_effect=lambda key, *_: groups_by_key[key])
+    store.smembers = AsyncMock(return_value=set())
     store.aclose = AsyncMock()
-    store.pipeline.return_value.execute = AsyncMock(return_value=[{}])
+    store.pipeline.return_value.execute = AsyncMock(return_value=[{
+        "environment": environment, "run_id": run_id, "source_id": "1",
+        "revision": "2", "tombstone": "0", "row_group_token": group_token,
+    } if task_present else {}])
+    monkeypatch.setattr(activation, "read_task_view_states_for_tasks", AsyncMock(return_value={
+        task_id: {domain: {"state": {}, "removed": True} for domain in activation.TASK_VIEW_STATE_DOMAINS},
+    }))
 
     async def scan_iter(**_):
         for key in ():
@@ -135,20 +157,20 @@ async def test_measure_compares_mysql_sources_with_redis_task_index(monkeypatch)
 
     report = await activation.run("measure")
 
-    assert report["ready"] is False
+    assert report["ready"] is expected_ready
     assert report["flink_checkpoint_live"] is True
     assert report["parsers"] == [{
         "parser_type": "synthetic",
         "mysql_active_sources": 1,
-        "redis_indexed_tasks": 0,
-        "revision_or_identity_mismatches": 1,
+        "redis_indexed_tasks": int(task_present),
+        "revision_or_identity_mismatches": int(not task_present),
         "state_index_mismatches": 0,
-        "membership_matches": False,
+        "membership_matches": task_present,
+        "redis_indexed_groups": int(group_present),
+        "group_index_mismatches": int(not group_present),
     }]
-    index = activation.index_key(environment, run_id, "task_type", "t_fullchain",
-                                 secret=activation.settings.TASK_EVENT_ENCRYPTION_KEY)
-    assert index.startswith(prefix)
-    store.zrange.assert_awaited_once_with(index, 0, -1)
+    assert report["group_index_mismatch_count"] == int(not group_present)
+    assert store.zrange.await_count == 3
     store.set.assert_not_called()
     store.delete.assert_not_called()
     mysql.close.assert_called_once()

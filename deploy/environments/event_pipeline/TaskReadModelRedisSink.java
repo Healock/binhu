@@ -142,7 +142,11 @@ public final class TaskReadModelRedisSink extends RichSinkFunction<Row> implemen
           redis.call('DEL',group_indexes_key)
           local canonical = redis.call('ZRANGE',members_key,0,0)[1]
           if not canonical then return end
-          for _, key in ipairs(redis.call('SMEMBERS',prefix .. ':indexes:' .. canonical)) do
+          -- Group members are ordered by source ID, but task indexes use only task ID.
+          local separator = string.find(canonical, '|', 1, true)
+          if not separator then return end
+          local canonical_task = string.sub(canonical, separator + 1)
+          for _, key in ipairs(redis.call('SMEMBERS',prefix .. ':indexes:' .. canonical_task)) do
             local group_index = string.gsub(key, ':idx:', ':gidx:')
             redis.call('ZADD',group_index,1,token)
             redis.call('SADD',group_indexes_key,group_index)

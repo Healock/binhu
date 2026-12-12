@@ -64,6 +64,8 @@ async def _check_generation() -> tuple[dict, redis.Redis, str]:
         expected_group_indexes: dict[str, set[str]] = {}
         expected_task_indexes: dict[str, set[str]] = {}
         state_index_mismatches = 0
+        group_index_mismatches = 0
+        all_expected_groups: set[str] = set()
         canonical_tasks: dict[str, tuple[str, int]] = {}
         for parser_type, parser in PARSER_REGISTRY.items():
             if parser_type == "default":
@@ -88,6 +90,7 @@ async def _check_generation() -> tuple[dict, redis.Redis, str]:
             parser_mismatches = 0
             parser_state_index_mismatches = 0
             canonical_sources: dict[str, tuple[int, int, int]] = {}
+            expected_groups: set[str] = set()
             for source_id, physical_row, revision, row_key in sources:
                 canonical_sources.setdefault(
                     str(row_key), (int(source_id), int(physical_row), int(revision)),
@@ -122,6 +125,7 @@ async def _check_generation() -> tuple[dict, redis.Redis, str]:
                         if not group_token:
                             parser_state_index_mismatches += 1
                         else:
+                            expected_groups.add(group_token)
                             canonical_tasks[task_id] = (group_token, task_revision)
                 try:
                     states_by_task = await read_task_view_states_for_tasks(
@@ -166,8 +170,17 @@ async def _check_generation() -> tuple[dict, redis.Redis, str]:
                     parser_state_index_mismatches += max(1, len(view_tasks))
             parser_mismatches += parser_state_index_mismatches
             state_index_mismatches += parser_state_index_mismatches
+            # The list and assignment routes intersect the group type index with gidx:all.
+            # A correct per-task index alone does not mean any task appears in those routes.
+            group_type_key = member_key.replace(":idx:", ":gidx:", 1)
+            indexed_groups = set(await client.zrange(group_type_key, 0, -1))
+            parser_group_index_mismatches = len(indexed_groups ^ expected_groups) + (
+                len(canonical_sources) - len(expected_groups)
+            )
+            all_expected_groups.update(expected_groups)
+            group_index_mismatches += parser_group_index_mismatches
             membership_matches = indexed_members == expected_members
-            mismatches += parser_mismatches + int(not membership_matches)
+            mismatches += parser_mismatches + parser_group_index_mismatches + int(not membership_matches)
             summaries.append({
                 "parser_type": parser_type,
                 "mysql_active_sources": len(sources),
@@ -175,7 +188,13 @@ async def _check_generation() -> tuple[dict, redis.Redis, str]:
                 "revision_or_identity_mismatches": parser_mismatches,
                 "state_index_mismatches": parser_state_index_mismatches,
                 "membership_matches": membership_matches,
+                "redis_indexed_groups": len(indexed_groups),
+                "group_index_mismatches": parser_group_index_mismatches,
             })
+        all_indexed_groups = set(await client.zrange(f"{prefix}:gidx:all", 0, -1))
+        all_groups_mismatches = len(all_indexed_groups ^ all_expected_groups)
+        group_index_mismatches += all_groups_mismatches
+        mismatches += all_groups_mismatches
         actual_task_indexes: dict[str, set[str]] = {}
         async for key in client.scan_iter(match=f"{prefix}:stateidx:v1:*", count=BATCH_SIZE):
             normalized_key = key.decode() if isinstance(key, bytes) else str(key)
@@ -204,6 +223,7 @@ async def _check_generation() -> tuple[dict, redis.Redis, str]:
             "parsers": summaries,
             "mismatch_count": mismatches,
             "state_index_mismatch_count": state_index_mismatches,
+            "group_index_mismatch_count": group_index_mismatches,
             "flink_checkpoint_live": checkpoint_live,
             "ready": mismatches == 0 and checkpoint_live,
         }
