@@ -1107,10 +1107,6 @@ class MobileTaskRegistrationUpdateTests(unittest.IsolatedAsyncioTestCase):
                 }),
             ),
             patch("routers.mobile_tasks.queue_source_fields", queue_mock),
-            patch(
-                "routers.mobile_tasks._mobile_task_save_context",
-                AsyncMock(return_value={"task_update": {"inspector": "组员甲"}}),
-            ),
             patch("routers.mobile_tasks.record_admin_audit", AsyncMock()),
         ):
             result = await claim_mobile_task(

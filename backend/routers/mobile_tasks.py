@@ -5695,9 +5695,11 @@ async def resolve_mobile_task_address_conflict(
         explicit_text_edit=True,
         allowed_columns={community_field},
         audit_action="address_match.resolve_conflict",
+        transaction_receipt=_mobile_task_write_receipt,
         record_unverifiable_save=False,
     )
-    await record_admin_audit(
+    await _record_mobile_task_commit_audit(
+        conn,
         scoped_user,
         "mobile_tasks.address_match.resolve_conflict",
         target_type="mobile_task_address_match",
@@ -5711,7 +5713,6 @@ async def resolve_mobile_task_address_conflict(
     return {
         **result,
         "message": f"已将任务社区修正为{target_community}，正在重新匹配",
-        **await _mobile_task_save_context(conn, parser_type, str(result["row_key"])),
     }
 
 
@@ -6736,106 +6737,43 @@ async def get_mobile_task_detail(
     return await _mobile_task_detail_data(parser_type, row_key, user, conn)
 
 
-async def _mobile_task_save_context(conn, parser_type: str, row_key: str) -> dict:
-    """Load only the task state changed by an incremental save."""
-    if settings.TASK_READ_MODEL_ENABLED:
-        source_rows = []
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT source.id,source.physical_row,source.revision "
-                "FROM _online_source_rows AS source "
-                "WHERE source.parser_type=%s AND source.row_key=%s "
-                "AND source.archived_at IS NULL "
-                + active_source_sql_filter(parser_type, "source")
-                + " ORDER BY source.physical_row,source.id",
-                (parser_type, row_key),
-            )
-            source_rows = await cur.fetchall()
-            if not source_rows:
-                return {}
-            snapshots = await _read_task_snapshots_for_source_rows(
-                parser_type, source_rows,
-            )
-            state_tasks = [
-                {
-                    "task_id": stable_task_id(
-                        get_parser(parser_type).table_name, int(source[1]),
-                    ),
-                    "revision": int(source[2] or 0),
-                }
-                for source in source_rows
-            ]
-            states_by_task = await _read_task_view_states_for_records(state_tasks)
-            values_by_source = [
-                (int(source[0]), snapshots[int(source[0])])
-                for source in source_rows
-            ]
-            values = values_by_source[0][1]
-            source_count = len(values_by_source)
-            conflict = any(
-                stable_json(snapshot) != stable_json(values)
-                for _source_id, snapshot in values_by_source[1:]
-            )
-            domains = states_by_task[state_tasks[0]["task_id"]]
-            registration_link = domains["registration"]["state"]
-            review_flow = domains["review"]["state"]
-            address_state = domains["address_match"]["state"]
-            address_candidate = address_state.get("candidate") or {}
-            address_match = {
-                **address_state,
-                "small_community_id": address_candidate.get("entry_id"),
-                "small_community_name": address_candidate.get("name") or address_candidate.get("community_name", ""),
-            }
-        task = _task_record(
-            parser_type,
-            row_key,
-            values,
-            source_count,
-            conflict,
-            False,
-            TASK_WORKFLOWS[parser_type].state(values),
-            registration_link=registration_link,
-            review_flow=review_flow,
-            address_match=address_match,
+async def _record_mobile_task_commit_audit(conn, user: dict, action: str, **kwargs) -> None:
+    # The authoritative mutation audit was saved in the transaction. Reuse the
+    # connection for this secondary audit; an audit error cannot undo a commit.
+    try:
+        await record_admin_audit(user, action, conn=conn, **kwargs)
+    except Exception as exc:
+        logger.warning(
+            "mobile task post-commit audit failed action=%s error=%s",
+            action, type(exc).__name__,
         )
-        return {
-            "task_update": {
-                key: task[key]
-                for key in (
-                    "row_key", "summary", "community", "inspector", "state",
-                    "needs_review", "review_stage", "review_flow", "source_count",
-                    "conflict", "pending_sync", "sync_state", "priority",
-                    "registration_link", "address_match",
-                )
-            },
-            "registration_link": registration_link,
-            "review_flow": review_flow,
-        }
 
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT values_json,source_count,conflict,pending_state,task_state "
-            "FROM _online_source_projection WHERE parser_type=%s AND row_key=%s",
-            (parser_type, row_key),
-        )
-        projection = await cur.fetchone()
-        if not projection:
-            return {}
-        values = json_value(projection[0], {})
-        registration_link = (await registration_links_by_rows(
-            cur,
-            parser_type,
-            [row_key],
-        )).get(row_key)
-        review_flow = (await review_flows_by_rows(
-            cur,
-            [(parser_type, row_key)],
-        )).get((parser_type, row_key))
-        address_match = (await _address_matches_by_rows(
-            cur,
-            parser_type,
-            [row_key],
-        )).get(row_key)
+
+async def _mobile_task_write_receipt(cur, parser_type: str, row_key: str) -> dict:
+    """Read the incremental MySQL state before commit, without waiting for Redis."""
+    await cur.execute(
+        "SELECT values_json,source_count,conflict,pending_state,task_state "
+        "FROM _online_source_projection WHERE parser_type=%s AND row_key=%s",
+        (parser_type, row_key),
+    )
+    projection = await cur.fetchone()
+    if not projection:
+        return {}
+    values = json_value(projection[0], {})
+    registration_link = (await registration_links_by_rows(
+        cur,
+        parser_type,
+        [row_key],
+    )).get(row_key)
+    review_flow = (await review_flows_by_rows(
+        cur,
+        [(parser_type, row_key)],
+    )).get((parser_type, row_key))
+    address_match = (await _address_matches_by_rows(
+        cur,
+        parser_type,
+        [row_key],
+    )).get(row_key)
     source_count = int(projection[1] or 0)
     conflict = bool(projection[2])
     pending = bool(str(projection[3] or ""))
@@ -7018,13 +6956,11 @@ async def update_mobile_task(
         registration_mode=registration_mode,
         transaction_prepare=transaction_prepare,
         transaction_callback=transaction_callback,
+        transaction_receipt=_mobile_task_write_receipt,
     )
     if registration_mode:
         wake_residence_lookup_scheduler()
-    return {
-        **result,
-        **await _mobile_task_save_context(conn, parser_type, str(result["row_key"])),
-    }
+    return result
 
 
 @router.post("/{parser_type}/source-rows/{source_id}/claim")
@@ -7075,10 +7011,12 @@ async def claim_mobile_task(
         registration_mode=registration_mode,
         transaction_prepare=transaction_prepare,
         transaction_callback=transaction_callback,
+        transaction_receipt=_mobile_task_write_receipt,
     )
     if registration_mode:
         wake_residence_lookup_scheduler()
-    await record_admin_audit(
+    await _record_mobile_task_commit_audit(
+        conn,
         user,
         "mobile_tasks.self_claim",
         target_type="mobile_task",
@@ -7088,7 +7026,6 @@ async def claim_mobile_task(
     )
     return {
         **result,
-        **await _mobile_task_save_context(conn, parser_type, str(result["row_key"])),
         "message": "已领取任务并保存到本地任务池",
     }
 
