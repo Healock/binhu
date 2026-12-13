@@ -1,3 +1,4 @@
+import json
 import sys
 import types
 import os
@@ -1013,103 +1014,171 @@ async def test_assignment_workbench_streams_groups_and_uses_stable_group_order(
                for cursor in conn.cursors for sql in cursor.statements)
 
 
-@pytest.mark.asyncio
-async def test_save_context_reads_task_facts_from_exact_redis_snapshots(
-    monkeypatch,
-):
-    monkeypatch.setattr(mobile_tasks.settings, "TASK_READ_MODEL_ENABLED", True)
-    parser_type = "全链条"
-    source_rows = [(117, 17, 4), (118, 18, 2)]
-    snapshots = {
-        117: {"社区": "社区甲", "姓名": "合成对象", "核查结果": "待登记", "核查人": ""},
-        118: {"社区": "社区甲", "姓名": "合成对象", "核查结果": "待登记", "核查人": ""},
-    }
+class _WriteConnection:
+    rowcount = 1
+    lastrowid = 1
 
-    async def read_snapshots(current_type, rows):
-        assert current_type == parser_type
-        assert rows == source_rows
-        return snapshots
+    def __init__(self, source, fail_commit):
+        self.source = source
+        self.pending = self.committed = None
+        self.writes = self.rollbacks = 0
+        self.active = False
+        self.fail_commit = fail_commit
 
-    registration_link = {"status": "none"}
-    review_flow = {"state": "initial_pending", "events": []}
-    address_match = {
-        "status": "unmatched", "candidate": None, "candidates": [],
-        "small_community_id": None, "small_community_name": "",
-    }
-    monkeypatch.setattr(
-        mobile_tasks, "_read_task_snapshots_for_source_rows", read_snapshots,
-    )
-    parser = mobile_tasks.get_parser(parser_type)
-    task_id = f"{parser.table_name}:17"
-    monkeypatch.setattr(
-        mobile_tasks, "_read_task_view_states_for_records",
-        AsyncMock(return_value={task_id: {
-            "address_match": {"state": address_match},
-            "watch": {"state": {"status": "none", "watch_marks": []}},
-            "qmf": {"state": {"state": "not_scanned"}},
-            "residence": {"state": {"state": "pending"}},
-            "registration": {"state": registration_link},
-            "review": {"state": review_flow},
-        }}),
-    )
-    conn = _Connection(source_rows)
+    async def begin(self):
+        self.active = True
 
-    result = await mobile_tasks._mobile_task_save_context(
-        conn, parser_type, "synthetic-row",
-    )
+    async def commit(self):
+        if self.fail_commit:
+            raise RuntimeError("synthetic commit failure")
+        self.committed, self.pending = self.pending, None
+        self.active = False
 
-    task_update = result["task_update"]
-    assert task_update["row_key"] == "synthetic-row"
-    assert task_update["community"] == "社区甲"
-    assert task_update["summary"]["title"] == "合成对象"
-    assert task_update["source_count"] == 2
-    assert task_update["conflict"] is False
-    assert task_update["state"] == mobile_tasks.TASK_WORKFLOWS[parser_type].state(snapshots[117])
-    assert task_update["review_flow"] == review_flow
-    assert task_update["address_match"] == address_match
-    assert result["registration_link"] == registration_link
-    sql = " ".join(statement for cursor in conn.cursors for statement in cursor.statements)
-    assert "_online_source_rows" in sql
-    assert "_online_source_projection" not in sql
-    assert "_task_registration_links" not in sql
-    assert "_unverifiable_review_flows" not in sql
-    assert "_online_task_address_matches" not in sql
+    async def rollback(self):
+        self.pending = None
+        self.rollbacks += 1
+        self.active = False
+
+    def cursor(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        pass
+
+    async def execute(self, sql, params=()):
+        self.row = None
+        source = self.source
+        if "SELECT source.id, source.row_key" in sql:
+            self.row = (117, source["row_key"], 1, source["row_hash"], source["values"],
+                        "conflict", [{"entry_id": 10}], "合成社区甲", 1, False)
+        elif "SELECT entry.id, entry.name" in sql:
+            self.row = (10, "合成小区", 2, "合成社区乙")
+        elif "SELECT id FROM `t_fullchain`" in sql:
+            self.row = (17,)
+        elif "SELECT parser_type,physical_row,revision,archived_at,values_json" in sql:
+            self.row = ("全链条", 17, 1, None, source["values"])
+        elif "UPDATE _online_source_rows SET row_key" in sql:
+            assert self.active
+            self.writes += 1
+            self.pending = json.loads(params[2])
+        elif "SELECT parser_type,physical_row,revision,archived_at" in sql:
+            self.row = ("全链条", 17, 2, None)
+        elif "SELECT values_json,source_count,conflict,pending_state,task_state" in sql:
+            assert self.active and self.pending is not None
+            self.row = (self.pending, 1, False, None, "")
+
+    async def fetchone(self):
+        return self.row
 
 
 @pytest.mark.asyncio
-async def test_save_context_marks_conflict_from_redis_source_snapshots(monkeypatch):
-    monkeypatch.setattr(mobile_tasks.settings, "TASK_READ_MODEL_ENABLED", True)
+@pytest.mark.parametrize("action", ["claim", "save", "community", "claim_conflict", "commit_failure"])
+async def test_mobile_task_write_receipt_is_independent_of_delayed_redis(read_model, monkeypatch, action):
+    from routers import query
+    from services import task_commands, task_view_state, unverifiable_review
+
     parser_type = "全链条"
-    source_rows = [(117, 17, 4), (118, 18, 2)]
-    snapshots = {
-        117: {"社区": "社区甲", "姓名": "合成对象甲", "核查结果": "待登记"},
-        118: {"社区": "社区甲", "姓名": "合成对象乙", "核查结果": "待登记"},
-    }
+    values = {"社区": "合成社区甲", "核查人": "", "现住址": "", "下发日期": "2026-12-14"}
+    if action == "claim_conflict":
+        values["核查人"] = "其他合成组员"
+    row_key = mobile_tasks.get_parser(parser_type).make_row_key(values)
+    source = {"id": 117, "spreadsheet_id": 0, "physical_row": 17, "revision": 1,
+              "row_key": row_key, "row_hash": "fixture-row-hash", "values": values,
+              "source_kind": "local_table", "source_ref": "t_fullchain:17"}
+    conn = _WriteConnection(source, fail_commit=action == "commit_failure")
+    monitor = AsyncMock(side_effect=RuntimeError("synthetic secondary audit unavailable"))
+    outbox = AsyncMock(return_value=("command", "operation", "event"))
+    monkeypatch.setattr(task_commands, "_append_command_and_outbox", outbox)
+    monkeypatch.setattr(task_view_state, "enqueue_current_task_view_state_snapshot", AsyncMock())
+    monkeypatch.setattr(query, "local_data_source_enabled", lambda: True)
+    monkeypatch.setattr(mobile_tasks, "local_data_source_enabled", lambda: True)
+    monkeypatch.setattr(mobile_tasks, "_require_task_edit_user", lambda user: user)
+    monkeypatch.setattr(mobile_tasks, "_require_unverifiable_reviewer", lambda user: user)
+    monkeypatch.setattr(mobile_tasks, "_flow_context", AsyncMock(return_value={
+        "name": "合成组员", "position": "组员", "admin_mode": action == "community",
+        "community_values": ["合成社区甲", "合成社区乙"],
+    }))
+    monkeypatch.setattr(mobile_tasks, "_validate_assignment", AsyncMock())
+    monkeypatch.setattr(mobile_tasks, "record_admin_audit", monitor)
+    for name in ("registration_links_by_rows", "review_flows_by_rows", "_address_matches_by_rows"):
+        monkeypatch.setattr(mobile_tasks, name, AsyncMock(return_value={}))
+    for name in ("validate_row_changes", "capture_first_assignment", "migrate_responsibility_row_key",
+                 "update_lightweight_projection", "enqueue_projection_jobs", "enqueue_online_summary_update",
+                 "record_admin_audit", "record_work_activity"):
+        monkeypatch.setattr(query, name, AsyncMock())
+    monkeypatch.setattr(query, "_load_source_row", AsyncMock(return_value=source))
+    monkeypatch.setattr(query, "_managed_column_metadata", AsyncMock(return_value={}))
+    monkeypatch.setattr(query, "inspector_option_context", AsyncMock(return_value={}))
+    monkeypatch.setattr(query, "validate_inspector_assignment", lambda *_: None)
+    monkeypatch.setattr(query, "inspector_assignment_mismatch", lambda *_: False)
+    monkeypatch.setattr(query, "get_business_date", AsyncMock(return_value="2026-12-14"))
+    monkeypatch.setattr(query, "_source_data_version", AsyncMock(return_value="v2"))
+    monkeypatch.setattr(query, "_insert_writeback_audit", AsyncMock(return_value=1))
+    monkeypatch.setattr(query, "task_update_is_credited_to", AsyncMock(return_value=False))
+    monkeypatch.setattr(query, "launch_online_summary_update_processing", lambda: None)
+    monkeypatch.setattr(unverifiable_review, "record_task_save", AsyncMock())
 
-    async def read_snapshots(_parser_type, _rows):
-        return snapshots
+    # Redis stays at revision 1 until the test explicitly advances the projection.
+    stored = {"source_id": "117", "revision": "1"}
+    redis_reads = AsyncMock(side_effect=lambda: [stored])
+    pipe = types.SimpleNamespace(hgetall=lambda *_: None, execute=redis_reads)
+    monkeypatch.setattr(_RedisClient, "pipeline", lambda *_args, **_kw: pipe, raising=False)
+    monkeypatch.setattr(read_model, "read_task_snapshot", AsyncMock(side_effect=lambda *_a, **_k: conn.committed))
 
-    monkeypatch.setattr(
-        mobile_tasks, "_read_task_snapshots_for_source_rows", read_snapshots,
-    )
-    parser = mobile_tasks.get_parser(parser_type)
-    monkeypatch.setattr(
-        mobile_tasks, "_read_task_view_states_for_records",
-        AsyncMock(return_value={f"{parser.table_name}:17": {
-            "address_match": {"state": {
-                "status": "unmatched", "candidate": None, "candidates": [],
-            }},
-            "watch": {"state": {"status": "none", "watch_marks": []}},
-            "qmf": {"state": {"state": "not_scanned"}},
-            "residence": {"state": {"state": "pending"}},
-            "registration": {"state": {"status": "none"}},
-            "review": {"state": {"state": "not_applicable", "events": []}},
-        }}),
-    )
+    request = types.SimpleNamespace(headers={}, client=None)
+    user = {"id": 7}
+    data = mobile_tasks.TaskBatchUpdate(changes={"现住址": "合成地址"}, base_values={"现住址": ""}, expected_revision=1)
+    if action == "community":
+        write = mobile_tasks.resolve_mobile_task_address_conflict(
+            parser_type, row_key,
+            mobile_tasks.AddressMatchConflictResolution(
+                source_id=117, small_community_id=10, expected_revision=1, expected_row_hash="fixture-row-hash",
+            ), request, user, conn,
+        )
+        expected_field, expected_value = "社区", "合成社区乙"
+    elif action in {"claim", "claim_conflict"}:
+        write = mobile_tasks.claim_mobile_task(parser_type, 117, data, request, user, conn)
+        expected_field, expected_value = "核查人", "合成组员"
+    else:
+        write = mobile_tasks.update_mobile_task(parser_type, 117, data, request, user, conn)
+        expected_field, expected_value = "现住址", "合成地址"
 
-    result = await mobile_tasks._mobile_task_save_context(
-        _Connection(source_rows), parser_type, "synthetic-row",
-    )
+    if action == "claim_conflict":
+        with pytest.raises(HTTPException) as error:
+            await write
+        assert error.value.status_code == 409
+        assert conn.committed is None and conn.writes == 0 and conn.rollbacks == 1
+        outbox.assert_not_awaited()
+        return
+    if action == "commit_failure":
+        with pytest.raises(RuntimeError, match="synthetic commit failure"):
+            await write
+        assert conn.committed is None and conn.writes == 1 and conn.rollbacks == 1
+        monitor.assert_not_awaited()
+        return
 
-    assert result["task_update"]["source_count"] == 2
-    assert result["task_update"]["conflict"] is True
+    receipt = await write
+    assert conn.writes == 1 and conn.rollbacks == 0
+    assert receipt["revision"] == 2 and receipt["values"] == conn.committed
+    assert receipt["changed_values"][expected_field] == expected_value
+    assert receipt["row_key"] == row_key and receipt["row_hash"] == query.local_row_hash(conn.committed)
+    assert receipt["derived_status"] == "queued"
+    assert receipt["task_update"]["inspector"] == receipt["values"]["核查人"]
+    assert receipt["task_update"]["community"] == receipt["values"]["社区"]
+    outbox.assert_awaited_once()
+    assert outbox.await_args.kwargs["revision"] == receipt["revision"]
+    redis_reads.assert_not_awaited()
+    if action in {"claim", "community"}:
+        assert monitor.await_args.kwargs["conn"] is conn
+
+    source_rows = [(117, 17, receipt["revision"])]
+    with pytest.raises(HTTPException) as error:
+        await mobile_tasks._read_task_snapshots_for_source_rows(parser_type, source_rows)
+    assert error.value.status_code == 503
+    assert error.value.detail == {"error": "projection_pending"}
+
+    stored["revision"] = "2"
+    assert await mobile_tasks._read_task_snapshots_for_source_rows(parser_type, source_rows) == {117: receipt["values"]}

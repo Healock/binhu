@@ -986,6 +986,7 @@ async def _update_local_source_fields_once(
     audit_action: str = "local_update",
     transaction_prepare=None,
     transaction_callback=None,
+    transaction_receipt=None,
     record_unverifiable_save: bool = True,
     operation_id: str,
 ) -> dict:
@@ -1374,6 +1375,10 @@ async def _update_local_source_fields_once(
         # observed by the next heartbeat rather than accidentally folded into
         # this save acknowledgement.
         data_version = await _source_data_version(cur, parser_type)
+        receipt = (
+            await transaction_receipt(cur, parser_type, str(new_key))
+            if transaction_receipt is not None else {}
+        )
         await conn.commit()
         launch_online_summary_update_processing()
         # These secondary platform ledgers use separate database domains.  A
@@ -1418,6 +1423,7 @@ async def _update_local_source_fields_once(
         ):
             warnings.append("核查人与当前社区不一致")
         return {
+            **receipt,
             "message": "已保存到本地业务数据",
             "values": after,
             "changed_values": {
@@ -1801,6 +1807,7 @@ async def queue_source_fields(
     audit_action: str = "update",
     transaction_prepare=None,
     transaction_callback=None,
+    transaction_receipt=None,
     record_unverifiable_save: bool = True,
 ) -> dict:
     """通过本地事务更新任务；旧腾讯写回路径永久停用。"""
@@ -1827,6 +1834,7 @@ async def queue_source_fields(
             audit_action=audit_action,
             transaction_prepare=transaction_prepare,
             transaction_callback=transaction_callback,
+            transaction_receipt=transaction_receipt,
             record_unverifiable_save=record_unverifiable_save,
         )
     parser = get_parser(parser_type)
