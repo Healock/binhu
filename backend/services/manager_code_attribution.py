@@ -86,11 +86,13 @@ def table_rows(content, suffix):
         book.close()
 
 
-def _read_reference(content, suffix, columns):
+def _read_reference(content, suffix, columns, *, alternative=()):
     try:
         with table_rows(content, suffix) as rows:
             header, formulas = next(rows)
             header = [person_name(v) for v in header]
+            if alternative and not all(col in header for col in columns):
+                columns = alternative
             if any(header.count(col) != 1 for col in columns):
                 raise ValueError
             positions = [header.index(col) for col in columns]
@@ -111,66 +113,109 @@ def _read_reference(content, suffix, columns):
         raise CodeSummaryError("invalid_manager_reference", "管家码参考文件无法读取，请重新导出") from None
 
 
+NAME = r"[\u3400-\u9fff]{2,4}(?:·[\u3400-\u9fff]{2,10})?"
+CONTACT_SEPARATOR = r"[\s;；,，:/：、|]*"
+ROSTER_NAME = re.compile(rf"^\s*(?:\([^()]*\)\s*)*({NAME})(?={CONTACT_SEPARATOR}\d|\s*$)")
+ROSTER_CONTACT = re.compile(rf"{CONTACT_SEPARATOR}(?P<document>{IDENTITY.pattern})|{CONTACT_SEPARATOR}(?P<phone>{PHONE.pattern})")
+ROSTER_PERSON_BREAK = re.compile(rf"[;；,，、/|+&\n]+(?=\s*(?:\([^()]*\)\s*)*{NAME}{CONTACT_SEPARATOR}\d)")
+REGISTRATION_COLUMNS = ("姓名", "手机号", "证件号", "派出所", "状态")
+MANAGER_LIST_COLUMNS = ("管家姓名", "管家联系方式", "管家身份证号")
+CODE_COLUMNS = ("派出所名称", "管理人员姓名", "管理人员证件号码", "管理人员手机号")
+
+
+def _roster_people(label, directory):
+    for entry in ROSTER_PERSON_BREAK.split(text(label)):
+        match = ROSTER_NAME.match(entry)
+        if not match:
+            # Some roster cells put a building or role label before the person's name.
+            # Recover it only when one name in the roster matches the same phone in the identity sources.
+            phones = list(PHONE.finditer(entry))
+            if len(phones) != 1:
+                continue
+            phone = phones[0][0]
+            documents = list(IDENTITY.finditer(entry))
+            if len(documents) > 1:
+                continue
+            first_contact = min(phones[0].start(), documents[0].start()) if documents else phones[0].start()
+            document = _identity(documents[0][0]) if documents else ""
+            prefix = person_name(entry[:first_contact])
+            names = [name for name in directory.get(phone, {}) if name in prefix]
+            if len(names) == 1 and (not document or directory[phone][names[0]] == {document}):
+                yield names[0], phone, document
+            continue
+        phones, documents = set(), set()
+        end = match.end()
+        # Contact values precede remarks. A number in a remark is not an identifier.
+        while contact := ROSTER_CONTACT.match(entry, end):
+            end = contact.end()
+            if phone := contact["phone"]:
+                phones.add(phone)
+            if document := _identity(contact["document"]):
+                documents.add(document)
+        if len(phones) <= 1 and len(documents) <= 1:
+            yield match[1], next(iter(phones), ""), next(iter(documents), "")
+
+
 class ManagerResolver:
     def __init__(self, *, codes=None, registrations=None, roster=None, coordinators="", addresses=()):
         self.excluded_names = {person_name(v) for v in _split(coordinators)}
         self.excluded_ids = set()
-        self.directory = defaultdict(set)
-        self.code_people = {}
-        self.ambiguous_codes = set()
-        self.roster_people = defaultdict(set)
+        self.directory = defaultdict(lambda: defaultdict(set))
+        self.has_roster = roster is not None
+        self.roster_accounts = defaultdict(set)
         self.registry_houses = defaultdict(set)
         self.registry_people = defaultdict(set)
-        wanted = {address_key(v) for v in addresses if address_key(v)}
         if registrations:
-            for nm, phone, doc, station, status in _read_reference(
-                *registrations, ("姓名", "手机号", "证件号", "派出所", "状态"),
-            ):
-                validate_source_scope("manager", {"pcsname": station})
-                nm, phone, doc = person_name(nm), text(phone), _identity(doc)
-                if nm in self.excluded_names and doc:
-                    self.excluded_ids.add(doc)
-                if nm and PHONE.fullmatch(phone) and doc and text(status) == "正常":
-                    self.directory[nm, phone].add(doc)
-        if codes:
-            for address, station, names, docs, phones in _read_reference(
-                *codes, ("业务码名称", "派出所名称", "管理人员姓名", "管理人员证件号码", "管理人员手机号"),
-            ):
-                validate_source_scope("manager", {"pcsname": station})
-                key = address_key(address)
-                if key not in wanted:
-                    continue
-                names, docs, phones = map(_split, (names, docs, phones))
-                accounts = set()
-                people = zip(names, docs, phones) if len(names) == len(docs) == len(phones) else ()
-                for nm, doc, phone in people:
-                    nm, doc = person_name(nm), _identity(doc)
-                    if self._excluded(nm, doc) or not doc or not PHONE.fullmatch(phone):
+            for row in _read_reference(*registrations, REGISTRATION_COLUMNS, alternative=MANAGER_LIST_COLUMNS):
+                name, phone, document, *scope = row
+                if scope:
+                    station, status = scope
+                    validate_source_scope("manager", {"pcsname": station})
+                    if text(status) != "正常":
                         continue
-                    if self.directory.get((nm, phone)) == {doc}:
-                        accounts.add(doc)
-                if key in self.code_people and self.code_people[key] != accounts:
-                    self.ambiguous_codes.add(key)
-                self.code_people[key] = accounts
+                self._index_identity(name, phone, document)
+        if codes:
+            for station, names, documents, phones in _read_reference(*codes, CODE_COLUMNS):
+                validate_source_scope("manager", {"pcsname": station})
+                names, documents, phones = map(_split, (names, documents, phones))
+                if len(names) == len(documents) == len(phones):
+                    for name, document, phone in zip(names, documents, phones):
+                        self._index_identity(name, phone, document)
         if roster:
+            wanted = {address_key(address) for address in addresses} - {""}
+            relations = []
+            roster_identities = set()
             for label, address in _read_reference(*roster, ("二房东", "房屋地址")):
                 key = address_key(address)
-                if key not in wanted:
+                if not key:
                     continue
-                label = text(label)
-                names = _split(PHONE.sub("/", IDENTITY.sub("/", label)))
-                phones = set(PHONE.findall(label))
-                docs = {doc for v in IDENTITY.findall(label) if (doc := _identity(v))}
-                # A free-text cell containing several names cannot pair names and IDs reliably.
-                if len(names) != 1 or not re.fullmatch(r"[\u3400-\u9fff]{2,4}(?:·[\u3400-\u9fff]{2,10})?", names[0]):
+                for name, phone, document in _roster_people(label, self.directory):
+                    if document:
+                        roster_identities.add((name, phone, document))
+                    if key in wanted:
+                        relations.append((key, name, phone, document))
+            for name, phone, document in roster_identities:
+                self._index_identity(name, phone, document)
+            for key, name, phone, document in relations:
+                if self._excluded(name, document):
                     continue
-                nm = person_name(names[0])
-                if len(phones) == 1:
-                    docs |= self.directory.get((nm, next(iter(phones))), set())
-                if len(docs) == 1:
-                    doc = next(iter(docs))
-                    if not self._excluded(nm, doc):
-                        self.roster_people[key].add(doc)
+                if document:
+                    self.roster_accounts[key].add(document)
+                elif phone:
+                    candidates = self.directory.get(phone, {}).get(name, set())
+                    if not candidates:
+                        self.roster_accounts[key].add(f"contact:{name}:{phone}")
+                    elif len(candidates) == 1:
+                        candidate = next(iter(candidates))
+                        if candidate not in self.excluded_ids:
+                            self.roster_accounts[key].add(candidate)
+
+    def _index_identity(self, name, phone, document):
+        name, phone, document = person_name(name), text(phone), _identity(document)
+        if name in self.excluded_names and document:
+            self.excluded_ids.add(document)
+        if name and PHONE.fullmatch(phone) and document:
+            self.directory[phone][name].add(document)
 
     def _excluded(self, name, doc):
         return name in self.excluded_names or doc in self.excluded_ids
@@ -185,6 +230,8 @@ class ManagerResolver:
 
     def resolve(self, address, scan_time):
         key = address_key(address)
+        if self.has_roster:
+            return self.roster_accounts.get(key, set())
         houses = self.registry_houses.get(key, ())
         if len(houses) > 1:
             return set()
@@ -198,8 +245,7 @@ class ManagerResolver:
                 return active
             if self.registry_people[key]:
                 return set()  # Do not revive expired verified relations from a static export.
-        code_accounts = None if key in self.ambiguous_codes else self.code_people.get(key)
-        return code_accounts or self.roster_people.get(key) or set()
+        return set()
 
 
 async def load_manager_registry_rows(pool, addresses):

@@ -144,9 +144,9 @@ export function VisitWorkbookImports() {
 }
 
 const managerReferenceFields = [
-  ['business_codes', '一码通业务码信息', 32],
-  ['registrations', '管家注册信息', 8],
-  ['roster', '已确认的二房东名单', 8],
+  ['roster', '二房东名单', 8],
+  ['business_codes', '一码通业务码信息（选填）', 32],
+  ['registrations', '管家注册信息或管家列表（选填）', 8],
 ] as const
 
 export function CodeSummaryWorkbookImport({ source }: { source: CodeSummarySource }) {

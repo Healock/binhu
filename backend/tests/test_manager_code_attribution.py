@@ -51,7 +51,12 @@ def test_v2_import_counts_co_managers_once_excludes_coordinator_and_resolves_ros
             (c, station, "测试统管", admin, "13000000003"),
             (d, station, "测试统管", admin, "13000000003"),
         ]),
-        roster=book(("二房东", "房屋地址"), [("示例丙 13000000004", "松陵松陵样例花苑1幢103")]),
+        roster=book(("二房东", "房屋地址"), [
+            (f"示例甲{one}；示例乙{two}（备注）", a),
+            ("示例甲13000000001", b),
+            ("示例丙13000000004（已联系）", "松陵松陵样例花苑1幢103"),
+            (f"测试统管{admin}", d),
+        ]),
     )
     workbook = read_code_summary_workbook("manager", *book(SCAN, [
         (identifier(11), "2026-01-02 08:00:00", d, station, "流口未登记"),  # superseded
@@ -88,21 +93,53 @@ def test_registry_effective_dates_and_ambiguous_house_fail_closed():
     assert address_key("样例花苑12幢2室") != address_key("样例花苑1幢22室")
 
 
-def test_conflicting_code_addresses_cannot_invent_co_managers():
+def test_roster_is_authoritative_and_other_tables_only_supply_missing_identity():
     station = settings.VISIT_SOURCE_POLICE_NAME
-    address = "松陵样例花苑1幢101室"
-    first, second = identifier(1), identifier(2)
+    houses = [f"样例花苑1幢{room}室" for room in range(101, 109)]
+    first, second, third, fourth, fifth = (identifier(i) for i in range(1, 6))
     resolver = ManagerResolver(
-        registrations=book(REG, [
-            ("示例甲", "13000000001", first, station, "正常"),
-            ("示例乙", "13000000002", second, station, "正常"),
+        roster=book(("二房东", "房屋地址"), [
+            ("示例甲13000000001已联系", houses[0]),
+            (f"示例甲{first}；13000000001（备注）", houses[1]),
+            ("样例公寓管家：示例乙13000000002已联系", houses[2]),
+            ("示例丁13000000004", houses[3]),
+            ("示例戊13000000005", houses[4]),
+            ("示例戊13000000005", houses[5]),
+            ("样例楼管理员：示例庚13000000006", houses[7]),
+        ]),
+        registrations=book(("管家姓名", "管家联系方式", "管家身份证号"), [
+            ("示例甲", "13000000001", second),  # Conflicting evidence cannot replace the roster's document.
+            ("示例乙", "13000000002", second),
+            ("示例丁", "13000000004", fourth),
         ]),
         codes=book(CODE, [
-            (address, station, "示例甲", first, "13000000001"),
-            ("松陵松陵样例花苑1幢101", station, "示例乙", second, "13000000002"),
-        ]), addresses=[address],
+            (houses[0], station, "示例乙", second, "13000000002"),
+            (houses[6], station, "示例丙", third, "13000000003"),
+            (houses[6], station, "示例丁", fifth, "13000000004"),
+            (houses[7], station, "示例庚", fifth, "13000000007"),
+        ]),
+        addresses=houses,
     )
-    assert not resolver.resolve(address, datetime(2026, 1, 2))
+    resolver.add_registry_rows([(1, houses[0], 99, "其他房东", fifth, None, None)])
+    resolver.add_registry_rows([(2, houses[6], 99, "其他房东", fifth, None, None)])
+    scan_time = datetime(2026, 1, 2)
+    assert [resolver.resolve(house, scan_time) for house in houses] == [
+        set(), {first}, {second}, set(), {"contact:示例戊:13000000005"},
+        {"contact:示例戊:13000000005"}, set(), set(),
+    ]
+
+
+def test_code_can_fill_roster_identity_using_contact_even_if_code_lists_another_house():
+    station = settings.VISIT_SOURCE_POLICE_NAME
+    first = identifier(1)
+    house, other = "样例房屋1幢101", "样例房屋1幢102"
+    resolver = ManagerResolver(
+        roster=book(("二房东", "房屋地址"), [("示例甲13000000001", house)]),
+        codes=book(CODE, [(other, station, "示例甲", first, "13000000001")]),
+        addresses=[house, other],
+    )
+    assert resolver.resolve(house, datetime(2026, 1, 2)) == {first}
+    assert resolver.resolve(other, datetime(2026, 1, 2)) == set()
 
 
 def test_v2_requires_original_columns_and_foreign_station_is_rejected():
@@ -120,13 +157,13 @@ async def test_manager_v2_multipart_upload_persists_only_aggregates(monkeypatch)
     from test_code_summary import FakeConnection
     from routers import code_summaries
 
-    monkeypatch.setattr(settings, "REGISTRY_FEATURE_ENABLED", False)
+    monkeypatch.setattr(settings, "REGISTRY_FEATURE_ENABLED", True)
     station = settings.VISIT_SOURCE_POLICE_NAME
     house = "虚构小区第1幢101室"
     manager_doc, resident_doc = identifier(1), identifier(2)
     file = book(SCAN, [(resident_doc, "2026-01-02 09:00:00", house, station, "未登记")])[0]
     registrations = book(REG, [("示例甲", "13000000001", manager_doc, station, "正常")])[0]
-    codes = book(CODE, [(house, station, "示例甲", manager_doc, "13000000001")])[0]
+    roster = book(("二房东", "房屋地址"), [("示例甲13000000001（备注）", house)])[0]
     conn = FakeConnection()
     app = FastAPI()
     app.include_router(code_summaries.router)
@@ -141,12 +178,17 @@ async def test_manager_v2_multipart_upload_persists_only_aggregates(monkeypatch)
 
     monkeypatch.setattr(code_summaries, "record_admin_audit", audit)
     multipart = {key: (f"{key}.xlsx", value) for key, value in (
-        ("file", file), ("registrations", registrations), ("business_codes", codes),
+        ("file", file), ("registrations", registrations),
     )}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         refused = await client.post("/api/code-summaries/imports/manager", files=multipart)
         assert refused.status_code == 400
         assert not conn.snapshots
+        refused = await client.post("/api/code-summaries/imports/manager", files=multipart, data={"coordinators": "无"})
+        assert refused.status_code == 400
+        assert "二房东名单" in refused.json()["detail"]
+        assert not conn.snapshots
+        multipart["roster"] = ("roster.xlsx", roster)
         response = await client.post("/api/code-summaries/imports/manager", files=multipart, data={"coordinators": "无"})
     assert response.status_code == 200
     assert response.json()["unassigned_manager_count"] == 0

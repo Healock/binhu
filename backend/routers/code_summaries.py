@@ -423,8 +423,8 @@ async def import_code_summary(
         payload = DateRangeRequest(start_date=start_date, end_date=end_date)
         if not workbook.manager_v2 and (business_codes or registrations or roster or coordinators):
             raise HTTPException(400, "参考资料仅用于新版管家码申报明细")
-        if bool(business_codes) != bool(registrations):
-            raise HTTPException(400, "请同时选择一码通业务码信息和管家注册信息")
+        if workbook.manager_v2 and not roster and (business_codes or registrations or not settings.REGISTRY_FEATURE_ENABLED):
+            raise HTTPException(400, "请上传二房东名单。仅从辖区档案统计时可不上传参考文件")
         if workbook.manager_v2 and not coordinators.strip():
             raise HTTPException(400, "请填写不计入活跃账户的统管人员姓名；如无统管人员请填“无”")
         if coordinators.strip() == "无":
@@ -459,14 +459,12 @@ async def import_code_summary(
                     input_bytes += len(refs[key][0])
                     if input_bytes > MAX_REQUEST_BYTES:
                         raise HTTPException(413, "申报和参考文件合计不能超过 55MB")
-            if not refs and not settings.REGISTRY_FEATURE_ENABLED:
-                raise HTTPException(400, "请提供房屋管理参考资料，或启用已有辖区档案后重试")
             addresses = {row.get("residenceAddress") for row in rows}
             resolver = await asyncio.to_thread(
                 ManagerResolver, **refs, coordinators=coordinators, addresses=addresses,
             )
             del refs
-            if settings.REGISTRY_FEATURE_ENABLED:
+            if not roster:
                 try:
                     registry_rows = await load_manager_registry_rows(db_manager.get_pool("registry"), addresses)
                 except (TimeoutError, ValueError, MySQLError):
