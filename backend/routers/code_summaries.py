@@ -5,17 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import date
+from pathlib import PurePath
 from typing import Literal
 
-from aiomysql import IntegrityError
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from aiomysql import Error as MySQLError, IntegrityError
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, model_validator
 
+from config import settings
 from database import get_db
 from deps import require_permission
 from services.audit import record_admin_audit, request_audit_fields
 from services.code_summary import (
     CLASSIFIER_VERSION,
+    MANAGER_V2_CLASSIFIER_VERSION,
     CodeSummaryError,
     SOURCE_META,
     aggregate_rows,
@@ -24,6 +27,9 @@ from services.code_summary import (
     normalize_label,
 )
 from services.code_summary_workbook import MAX_FILE_BYTES, read_code_summary_workbook
+from services.manager_code_attribution import (
+    MAX_CODE_BYTES, MAX_REFERENCE_BYTES, MAX_REQUEST_BYTES, ManagerResolver, load_manager_registry_rows,
+)
 from services.permissions import CODE_SUMMARY_MANAGE, VISIT_SOURCE_MANAGE, VISIT_SUMMARY_VIEW
 from services.external_acquisition_jobs import create_job
 from database import db_manager
@@ -291,7 +297,9 @@ async def _commit_source(
         or result.get("invalid_count", 0)
         or result.get("invalid_time_count", 0)
         or result.get("out_of_range_count", 0)
+        or result.get("unassigned_manager_count", 0)
     ) else "success"
+    classifier_version = result.get("classifier_version", CLASSIFIER_VERSION)
     if manage_transaction:
         await conn.begin()
     try:
@@ -307,7 +315,7 @@ async def _commit_source(
                     source_endpoint or SOURCE_META[source]["endpoint"], result["raw_count"],
                     result["valid_count"], result["excluded_count"],
                     result["duplicate_count"], result["unclassified_count"],
-                    result["source_hash"], CLASSIFIER_VERSION,
+                    result["source_hash"], classifier_version,
                     json.dumps({
                         "days": len(result["rows"]),
                         "raw_count": result["raw_count"],
@@ -316,6 +324,8 @@ async def _commit_source(
                         "duplicate_count": result["duplicate_count"],
                         "unclassified_count": result["unclassified_count"],
                         **({"invalid_count": result["invalid_count"]} if "invalid_count" in result else {}),
+                        **({"unassigned_manager_count": result["unassigned_manager_count"]}
+                           if "unassigned_manager_count" in result else {}),
                         "invalid_time_count": result.get("invalid_time_count", 0),
                         "out_of_range_count": result.get("out_of_range_count", 0),
                     }, ensure_ascii=False),
@@ -354,7 +364,7 @@ async def _commit_source(
                         item["social_scan_count"], item["unclassified_scan_count"],
                         item["active_accounts"], item["instruction_count"],
                         item["new_registration_count"], item["excluded_identity_count"],
-                        item["duplicate_removed_count"], CLASSIFIER_VERSION,
+                        item["duplicate_removed_count"], classifier_version,
                     ),
                 )
         if manage_transaction:
@@ -366,6 +376,21 @@ async def _commit_source(
         raise
 
 
+async def _read_summary_upload(file: UploadFile, limit: int, suffixes: set[str]):
+    try:
+        suffix = PurePath(file.filename or "").suffix.lower()
+        if suffix not in suffixes:
+            raise HTTPException(400, "只支持 " + "、".join(sorted(suffixes)) + " 文件")
+        content = await file.read(limit + 1)
+    finally:
+        await file.close()
+    if not content:
+        raise HTTPException(400, "上传文件为空")
+    if len(content) > limit:
+        raise HTTPException(413, f"文件不能超过 {limit // (1024 * 1024)}MB")
+    return content, suffix
+
+
 @router.post("/imports/{source}")
 async def import_code_summary(
     source: Literal["peace", "manager"],
@@ -373,26 +398,37 @@ async def import_code_summary(
     request: Request,
     user: dict = Depends(require_permission(VISIT_SOURCE_MANAGE)),
     conn=Depends(get_db),
+    business_codes: UploadFile | None = None,
+    registrations: UploadFile | None = None,
+    roster: UploadFile | None = None,
+    coordinators: str | None = Form(None, max_length=512),
 ):
-    try:
-        if not (file.filename or "").lower().endswith(".xlsx"):
-            raise HTTPException(400, "只支持 .xlsx 文件")
-        content = await file.read(MAX_FILE_BYTES + 1)
-    finally:
-        await file.close()
-    if not content:
-        raise HTTPException(400, "上传文件为空")
-    if len(content) > MAX_FILE_BYTES:
-        raise HTTPException(413, "XLSX 文件不能超过 20MB")
+    if not isinstance(coordinators, str):
+        coordinators = ""
+    if source == "peace" and (business_codes or registrations or roster or coordinators):
+        raise HTTPException(400, "平安码不接受管家参考资料")
+    content, suffix = await _read_summary_upload(
+        file, MAX_FILE_BYTES, {".xlsx", ".xls"} if source == "manager" else {".xlsx"},
+    )
+    input_bytes = len(content)
 
     try:
-        workbook = await asyncio.to_thread(read_code_summary_workbook, source, content)
+        workbook = await asyncio.to_thread(read_code_summary_workbook, source, content, suffix)
+        del content
         rows = workbook.rows
         business_dates = {row["comparisonTime"].date() for row in rows}
         start_date, end_date = min(business_dates), max(business_dates)
         if (end_date - start_date).days + 1 > MAX_RANGE_DAYS:
             raise CodeSummaryError("range_too_large", "文件最多跨 31 天，请按日期拆分")
         payload = DateRangeRequest(start_date=start_date, end_date=end_date)
+        if not workbook.manager_v2 and (business_codes or registrations or roster or coordinators):
+            raise HTTPException(400, "参考资料仅用于新版管家码申报明细")
+        if workbook.manager_v2 and not roster and (business_codes or registrations or not settings.REGISTRY_FEATURE_ENABLED):
+            raise HTTPException(400, "请上传二房东名单。仅从辖区档案统计时可不上传参考文件")
+        if workbook.manager_v2 and not coordinators.strip():
+            raise HTTPException(400, "请填写不计入活跃账户的统管人员姓名；如无统管人员请填“无”")
+        if coordinators.strip() == "无":
+            coordinators = ""
     except CodeSummaryError as exc:
         raise HTTPException(400, exc.message) from None
 
@@ -402,17 +438,41 @@ async def import_code_summary(
     if not lock_row or lock_row[0] != 1:
         raise HTTPException(409, "当前已有平安码或管家码数据在处理，请稍后重试")
     try:
-        peace_options = {}
+        options = {}
         if source == "peace":
             personnel, places = await _directories(conn)
-            peace_options = {
+            options = {
                 "personnel_names": personnel,
                 "place_names": places,
                 "manual_labels": await _manual_location_labels(conn, source),
                 "new_registration_counts": await count_fullchain_registrations(conn, start_date, end_date),
             }
+        if workbook.manager_v2:
+            refs = {}
+            for key, upload, limit in (
+                ("codes", business_codes, MAX_CODE_BYTES),
+                ("registrations", registrations, MAX_REFERENCE_BYTES),
+                ("roster", roster, MAX_REFERENCE_BYTES),
+            ):
+                if upload:
+                    refs[key] = await _read_summary_upload(upload, limit, {".xlsx", ".xls"})
+                    input_bytes += len(refs[key][0])
+                    if input_bytes > MAX_REQUEST_BYTES:
+                        raise HTTPException(413, "申报和参考文件合计不能超过 55MB")
+            addresses = {row.get("residenceAddress") for row in rows}
+            resolver = await asyncio.to_thread(
+                ManagerResolver, **refs, coordinators=coordinators, addresses=addresses,
+            )
+            del refs
+            if not roster:
+                try:
+                    registry_rows = await load_manager_registry_rows(db_manager.get_pool("registry"), addresses)
+                except (TimeoutError, ValueError, MySQLError):
+                    raise HTTPException(503, "辖区档案暂不可查询，请稍后重试，已有汇总未更新") from None
+                resolver.add_registry_rows(registry_rows)
+            options["manager_lookup"] = resolver.resolve
         result = await asyncio.to_thread(
-            aggregate_rows, source, rows, start_date, end_date, **peace_options,
+            aggregate_rows, source, rows, start_date, end_date, **options,
         )
         result["rows"] = [item for item in result["rows"] if item["raw_count"]]
         result["invalid_count"] = workbook.invalid_count
@@ -421,7 +481,7 @@ async def import_code_summary(
         try:
             run_id, status = await _commit_source(
                 conn, source=source, user_id=int(user["id"]), payload=payload,
-                result=result, manage_transaction=False, source_endpoint="file:xlsx",
+                result=result, manage_transaction=False, source_endpoint=f"file:{suffix[1:]}",
             )
             summary = {
                 "run_id": run_id, "status": status,
@@ -430,6 +490,8 @@ async def import_code_summary(
                 "valid_count": result["valid_count"], "duplicate_count": result["duplicate_count"],
                 "invalid_count": workbook.invalid_count,
                 "unclassified_count": result["unclassified_count"],
+                **({"unassigned_manager_count": result["unassigned_manager_count"]}
+                   if workbook.manager_v2 else {}),
             }
             await record_admin_audit(
                 user, "code_summary.import", target_type="code_summary", target_name=str(run_id),
@@ -538,13 +600,14 @@ async def search_code_summaries(
             "snapshot.new_registration_count,snapshot.excluded_identity_count,"
             "snapshot.duplicate_removed_count "
             "FROM _code_daily_snapshots snapshot "
-            "JOIN (SELECT business_date,MAX(version_no) version_no "
+            "JOIN (SELECT business_date,COALESCE(MAX(CASE WHEN classifier_version=%s THEN version_no END),"
+            "MAX(version_no)) version_no "
             "FROM _code_daily_snapshots WHERE source_kind=%s "
             "AND business_date BETWEEN %s AND %s GROUP BY business_date) latest "
             "ON latest.business_date=snapshot.business_date "
             "AND latest.version_no=snapshot.version_no "
             "WHERE snapshot.source_kind=%s ORDER BY snapshot.business_date",
-            (payload.source, payload.start_date, payload.end_date, payload.source),
+            (MANAGER_V2_CLASSIFIER_VERSION, payload.source, payload.start_date, payload.end_date, payload.source),
         )
         rows = [
             {

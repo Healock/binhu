@@ -39,6 +39,8 @@ SOURCE_META = {
 }
 
 CLASSIFIER_VERSION = "v4"
+MANAGER_V2_CLASSIFIER_VERSION = "manager-v2"
+MANAGER_V2_INSTRUCTION_RESULTS = {"地址不一致", "手机号码不一致", "未登记"}
 PAGE_SIZE = 200
 # Manager-code instruction metrics include records that need address
 # correction.  Keep this classifier in one place so the dashboard and export
@@ -198,10 +200,14 @@ def aggregate_rows(
     manual_labels: dict[str, str] | None = None,
     new_registration_counts: dict[date, int] | None = None,
     skip_out_of_range: bool = False,
+    manager_lookup: Callable[[Any, datetime], set[str]] | None = None,
 ) -> dict[str, Any]:
     if kind not in SOURCE_META:
         raise CodeSummaryError("invalid_source", "不支持的码数据来源")
     meta = SOURCE_META[kind]
+    manager_v2 = kind == "manager" and manager_lookup is not None
+    required = ("zhUserIdCard", "residenceAddress", "population", "comparisonTime") if manager_v2 else meta["required"]
+    unassigned_manager_count = 0
     personnel_names = personnel_names or set()
     place_names = place_names or set()
     manual_labels = manual_labels or {}
@@ -216,7 +222,7 @@ def aggregate_rows(
     for row in rows:
         if not isinstance(row, dict):
             raise CodeSummaryError("schema_changed", "来源记录结构无效")
-        missing_keys = [field for field in meta["required"] if field not in row]
+        missing_keys = [field for field in required if field not in row]
         if missing_keys:
             raise CodeSummaryError("schema_changed", "来源必填字段发生变化")
         validate_source_scope(kind, row)
@@ -256,7 +262,7 @@ def aggregate_rows(
         metrics = daily[business_date]
         metrics["total_people"] += 1
         population = _text(row.get("population"))
-        if population in INSTRUCTION_RESULTS:
+        if population in (MANAGER_V2_INSTRUCTION_RESULTS if manager_v2 else INSTRUCTION_RESULTS):
             metrics["instruction_count"] += 1
         if kind == "peace":
             classification = classify_location(
@@ -280,6 +286,10 @@ def aggregate_rows(
             item["display_name"] = raw_location or "（未填写）"
             item["classification"] = classification
             item["row_count"] += 1
+        elif manager_v2:
+            managers = manager_lookup(row.get("residenceAddress"), _order[0])
+            managers_by_date[business_date].update(managers)
+            unassigned_manager_count += not managers
         else:
             manager = normalize_label(row.get("gjUserName"))
             if manager:
@@ -320,7 +330,8 @@ def aggregate_rows(
         "duplicate_count": sum(item["duplicate_removed_count"] for item in canonical),
         "unclassified_count": sum(item["unclassified_scan_count"] for item in canonical),
         "invalid_time_count": invalid_time_count,
-        "classifier_version": CLASSIFIER_VERSION,
+        "classifier_version": MANAGER_V2_CLASSIFIER_VERSION if manager_v2 else CLASSIFIER_VERSION,
+        **({"unassigned_manager_count": unassigned_manager_count} if manager_v2 else {}),
         "location_counts": [
             {
                 "date": business_date.isoformat(),

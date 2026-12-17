@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from itertools import chain
+from types import SimpleNamespace
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 
@@ -15,6 +16,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
 from services.code_summary import SOURCE_META, CodeSummaryError, parse_source_datetime, validate_source_scope
+from services.manager_code_attribution import table_rows
 from services.qmf_registration import normalize_identity, valid_identity
 
 
@@ -41,6 +43,13 @@ MANAGER_HEADERS = {
     "updateTime": ("updateTime", "更新时间"),
     "id": ("id",),
 }
+MANAGER_V2_HEADERS = {
+    "zhUserIdCard": ("身份证号码", "住户身份证号码", "住户身份证号"),
+    "comparisonTime": ("申报时间",),
+    "residenceAddress": ("现居住地址",),
+    "pcsname": ("派出所", "派出所名称"),
+    "population": ("比对结果", "人员类型"),
+}
 SOURCE_LABELS = {"peace": "平安码", "manager": "管家码"}
 SOURCE_HEADERS = {"peace": PEACE_HEADERS, "manager": MANAGER_HEADERS}
 WORKBOOK_FORMAT_HINTS = {
@@ -49,8 +58,8 @@ WORKBOOK_FORMAT_HINTS = {
         "如使用自制表，请在首张工作表的第一个非空行填写身份证号、比对时间、采集位置、人员类型及机构名称。"
     ),
     "manager": (
-        "未识别到管家码登记数据。请上传管家码登记原始 XLSX，保留首行表头。"
-        "如使用自制表，请在首张工作表首行填写住户身份证号、比对时间、管家姓名、人员类型及派出所名称。"
+        "未识别到管家码登记数据。请上传原始 XLS 或 XLSX，保留首行表头。"
+        "新版需有身份证号码、申报时间、现居住地址、派出所和比对结果；旧版按原字段导入。"
     ),
 }
 # In the original window export, column G is the collection point and D
@@ -61,6 +70,7 @@ PEACE_EXPORT_COLUMNS = {"idCard": 1, "location": 6, "jgmc": 7, "comparisonTime":
 class WorkbookRows:
     rows: list[dict]
     invalid_count: int
+    manager_v2: bool = False
 
 
 
@@ -102,8 +112,9 @@ def _header_key(value: object) -> str:
     return re.sub(r"[\s\u200b\ufeff]+", "", text)
 
 
-def _header_positions(source: str, header) -> dict[str, int]:
-    aliases = {alias: field for field, names in SOURCE_HEADERS[source].items() for alias in names}
+def _header_positions(source: str, header, *, manager_v2=False) -> dict[str, int]:
+    fields = MANAGER_V2_HEADERS if manager_v2 else SOURCE_HEADERS[source]
+    aliases = {alias: field for field, names in fields.items() for alias in names}
     positions = {}
     for index, cell in enumerate(header):
         field = aliases.get(_header_key(cell.value))
@@ -113,20 +124,22 @@ def _header_positions(source: str, header) -> dict[str, int]:
             raise CodeSummaryError("duplicate_header", f"{SOURCE_LABELS[source]}表头有重复列，请为每个字段保留一列")
         positions[field] = index
     meta = SOURCE_META[source]
-    if not set(meta["required"]).issubset(positions) or not set(meta["station_fields"]).intersection(positions):
+    required = MANAGER_V2_HEADERS if manager_v2 else meta["required"]
+    if not set(required).issubset(positions) or not set(meta["station_fields"]).intersection(positions):
         raise CodeSummaryError("missing_header", WORKBOOK_FORMAT_HINTS[source])
     return positions
 
 
-def _read_rows(source: str, sheet) -> WorkbookRows:
-    rows = enumerate(sheet.iter_rows(max_col=100), start=1)
+def _read_rows(source: str, cells_by_row) -> WorkbookRows:
+    rows = enumerate(cells_by_row, start=1)
     first_row_number, first_row = next(rows, (1, ()))
     while source == "peace" and first_row and all(cell.value in (None, "") for cell in first_row):
         if first_row_number > MAX_ROWS:
             raise CodeSummaryError("too_many_rows", "每份工作簿最多 10 万行，请按日期拆分")
         first_row_number, first_row = next(rows, (first_row_number, ()))
+    manager_v2 = source == "manager" and any(_header_key(c.value) == "申报时间" for c in first_row)
     try:
-        positions = _header_positions(source, first_row)
+        positions = _header_positions(source, first_row, manager_v2=manager_v2)
         window_export = False
         data_rows = rows
     except CodeSummaryError as error:
@@ -163,11 +176,12 @@ def _read_rows(source: str, sheet) -> WorkbookRows:
         if (
             not isinstance(identity, str) or not valid_identity(identity)
             or len(str(row.get("location") or "").strip()) > 255
+            or len(str(row.get("residenceAddress") or "").strip()) > 500
         ):
             invalid_count += 1
             continue
         try:
-            row["comparisonTime"] = _read_time(row["comparisonTime"], row_number, "比对时间")
+            row["comparisonTime"] = _read_time(row["comparisonTime"], row_number, "申报时间" if manager_v2 else "比对时间")
             for field in meta["update_fields"]:
                 if str(row.get(field) or "").strip():
                     row[field] = _read_time(row[field], row_number, "更新时间")
@@ -181,10 +195,20 @@ def _read_rows(source: str, sheet) -> WorkbookRows:
         if invalid_count:
             raise CodeSummaryError("no_valid_rows", f"未导入：无效 {invalid_count} 条，没有可用记录，已有汇总未更新。")
         raise CodeSummaryError("empty_workbook", f"{SOURCE_LABELS[source]}工作簿没有数据行")
-    return WorkbookRows(rows=result, invalid_count=invalid_count)
+    return WorkbookRows(rows=result, invalid_count=invalid_count, manager_v2=manager_v2)
 
 
-def read_code_summary_workbook(source: str, content: bytes) -> WorkbookRows:
+def read_code_summary_workbook(source: str, content: bytes, suffix: str = ".xlsx") -> WorkbookRows:
+    if suffix == ".xls" and source == "manager":
+        try:
+            with table_rows(content, suffix) as rows:
+                return _read_rows(source, (
+                    tuple(SimpleNamespace(value=value, data_type=None) for value in row) for row, _ in rows
+                ))
+        except CodeSummaryError:
+            raise
+        except Exception:
+            raise CodeSummaryError("invalid_workbook", "文件不是可读取的 XLS 工作簿，请重新导出") from None
     try:
         with ZipFile(BytesIO(content)) as archive:
             if len(archive.infolist()) > 200 or sum(item.file_size for item in archive.infolist()) > 250 * 1024 * 1024:
@@ -195,7 +219,7 @@ def read_code_summary_workbook(source: str, content: bytes) -> WorkbookRows:
                 raise CodeSummaryError("missing_sheet", f"请把{SOURCE_LABELS[source]}明细放在第一个可见工作表")
             sheet = workbook.worksheets[0]
             sheet.reset_dimensions()
-            return _read_rows(source, sheet)
+            return _read_rows(source, sheet.iter_rows(max_col=100))
         finally:
             workbook.close()
     except CodeSummaryError:

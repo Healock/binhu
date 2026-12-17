@@ -3795,7 +3795,14 @@ export async function getVisitSummary(
   return data
 }
 
-export async function importCodeSummary(source: CodeSummarySource, file: File): Promise<{
+export type ManagerCodeImportReferences = {
+  business_codes?: File
+  registrations?: File
+  roster?: File
+  coordinators?: string
+}
+
+export async function importCodeSummary(source: CodeSummarySource, file: File, references?: ManagerCodeImportReferences): Promise<{
   run_id: number
   status: 'success' | 'warning'
   start_date: string
@@ -3806,9 +3813,13 @@ export async function importCodeSummary(source: CodeSummarySource, file: File): 
   invalid_count?: number
   duplicate_count: number
   unclassified_count: number
+  unassigned_manager_count?: number
 }> {
   const formData = new FormData()
   formData.append('file', file)
+  for (const [key, value] of Object.entries(references ?? {})) {
+    if (value) formData.append(key, value)
+  }
   const { data } = await api.post(`/code-summaries/imports/${source}`, formData, { timeout: 300_000 })
   return data
 }
