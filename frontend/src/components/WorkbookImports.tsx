@@ -1,24 +1,22 @@
 import { useState, type ReactNode } from 'react'
-import { Alert, Button, Collapse, Input, Upload } from 'antd'
+import { Alert, Button, Upload } from 'antd'
 import { UploadOutlined } from '@ant-design/icons'
 import type { RcFile } from 'antd/es/upload/interface'
 import {
   getVisitImportIssues,
   importCodeSummary,
   type CodeSummarySource,
-  type ManagerCodeImportReferences,
   uploadStarRating,
   uploadVisitDetail,
   type VisitImportResult,
 } from '../api/client'
 import { Panel } from './ui'
 
-function WorkbookImport<Result>({ title, description, requirement, importFile, renderResult, allowXls = false, references }: {
+function WorkbookImport<Result>({ title, description, requirement, importFile, renderResult, allowXls = false }: {
   title: string
   description: string
   requirement?: string
   allowXls?: boolean
-  references?: (disabled: boolean) => ReactNode
   importFile: (file: File) => Promise<Result>
   renderResult: (result: Result) => ReactNode
 }) {
@@ -78,7 +76,6 @@ function WorkbookImport<Result>({ title, description, requirement, importFile, r
       >
         <Button icon={<UploadOutlined />} disabled={busy}>选择{allowXls ? "申报明细" : " XLSX 文件"}</Button>
       </Upload>
-      {references?.(busy)}
       <Button type="primary" className="justify-self-start" disabled={!file} loading={busy} onClick={() => void submit()}>
         确认导入{title}
       </Button>
@@ -143,63 +140,22 @@ export function VisitWorkbookImports() {
   </>
 }
 
-const managerReferenceFields = [
-  ['roster', '二房东名单', 8],
-  ['business_codes', '一码通业务码信息（选填）', 32],
-  ['registrations', '管家注册信息或管家列表（选填）', 8],
-] as const
-
 export function CodeSummaryWorkbookImport({ source }: { source: CodeSummarySource }) {
-  const [references, setReferences] = useState<ManagerCodeImportReferences>({})
-  const [referenceError, setReferenceError] = useState('')
   const isPeace = source === 'peace'
   const title = isPeace ? '平安码' : '管家码'
   const format = isPeace
     ? '可直接上传窗口登记原始 XLSX。无表头时请保留原列顺序。自制表在第一个非空行填写身份证号、比对时间、采集位置、人员类型和机构名称。'
-    : '支持原始管家码登记表及新版入住申报明细。新版以现居住地址匹配房屋管理人。'
+    : '支持原始管家码登记表及新版入住申报明细。只需上传申报明细，系统根据申报地址查找辖区档案中的实际管理人。'
   return <WorkbookImport
     title={title}
     description={`${format} 证件号码请使用文本格式，并上传所含日期的完整明细。`}
     allowXls={!isPeace}
-    references={isPeace ? undefined : disabled => <Collapse items={[{
-      key: 'manager-references', label: '新版管家码参考资料',
-      children: <div className="grid min-w-0 gap-3">
-        {managerReferenceFields.map(([key, label, limit]) => <Upload
-          key={key} accept=".xls,.xlsx" maxCount={1} disabled={disabled}
-          fileList={references[key] ? [{ uid: key, name: references[key].name }] : []}
-          beforeUpload={file => {
-            setReferenceError('')
-            if (!/\.xlsx?$/i.test(file.name) || !file.size || file.size > limit * 1024 * 1024) {
-              setReferenceError(`${label}须为不超过 ${limit} MB 的非空 XLS 或 XLSX 文件。`)
-              return Upload.LIST_IGNORE
-            }
-            setReferences(current => ({ ...current, [key]: file }))
-            return false
-          }}
-          onRemove={() => setReferences(current => ({ ...current, [key]: undefined }))}
-        ><Button icon={<UploadOutlined />} disabled={disabled}>选择{label}</Button></Upload>)}
-        <label className="grid gap-2">
-          不计入活跃账户的统管人员姓名
-          <Input value={references.coordinators ?? ''} disabled={disabled} maxLength={512}
-            placeholder="多人用顿号分隔，没有请填无"
-            onChange={event => setReferences(current => ({ ...current, coordinators: event.target.value }))} />
-        </label>
-        {referenceError && <Alert showIcon type="error" message={referenceError} />}
-      </div>,
-    }]} />}
-    importFile={async file => {
-      const result = await importCodeSummary(source, file, isPeace ? undefined : references)
-      if (!isPeace) {
-        setReferences({})
-        setReferenceError('')
-      }
-      return result
-    }}
+    importFile={file => importCodeSummary(source, file)}
     renderResult={result => <Alert
       showIcon
       type={result.status === 'warning' ? 'warning' : 'success'}
-      message={result.unclassified_count ? `${title}已导入，部分地点待分类` : result.unassigned_manager_count ? `${title}已导入，部分管家待确认` : `${title}已导入`}
-      description={`批次 ${result.run_id}，${result.start_date} 至 ${result.end_date}，共 ${result.days} 个有数据的日期，原始 ${result.raw_count} 条，去重后 ${result.valid_count} 条，重复 ${result.duplicate_count} 条，无效 ${result.invalid_count ?? 0} 条${isPeace ? `，地点待分类 ${result.unclassified_count} 条` : result.unassigned_manager_count !== undefined ? `，管家待确认 ${result.unassigned_manager_count} 条` : ''}`}
+      message={result.unclassified_count ? `${title}已导入，部分地点待分类` : result.unassigned_manager_count ? `${title}已导入，活跃账户待补齐` : `${title}已导入`}
+      description={`批次 ${result.run_id}，${result.start_date} 至 ${result.end_date}，共 ${result.days} 个有数据的日期，原始 ${result.raw_count} 条，去重后 ${result.valid_count} 条，重复 ${result.duplicate_count} 条，无效 ${result.invalid_count ?? 0} 条${isPeace ? `，地点待分类 ${result.unclassified_count} 条` : result.unassigned_manager_count !== undefined ? `，${result.unassigned_manager_count} 条申报待确认房屋管理人` : ''}${result.unassigned_manager_count ? '。请在辖区档案补齐房屋管理关系后，重新导入该日完整明细。' : ''}`}
     />}
   />
 }

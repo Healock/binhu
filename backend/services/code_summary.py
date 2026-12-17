@@ -207,7 +207,6 @@ def aggregate_rows(
     meta = SOURCE_META[kind]
     manager_v2 = kind == "manager" and manager_lookup is not None
     required = ("zhUserIdCard", "residenceAddress", "population", "comparisonTime") if manager_v2 else meta["required"]
-    unassigned_manager_count = 0
     personnel_names = personnel_names or set()
     place_names = place_names or set()
     manual_labels = manual_labels or {}
@@ -289,7 +288,8 @@ def aggregate_rows(
         elif manager_v2:
             managers = manager_lookup(row.get("residenceAddress"), _order[0])
             managers_by_date[business_date].update(managers)
-            unassigned_manager_count += not managers
+            if not managers:
+                metrics["unassigned_manager_count"] = metrics.get("unassigned_manager_count", 0) + 1
         else:
             manager = normalize_label(row.get("gjUserName"))
             if manager:
@@ -331,7 +331,8 @@ def aggregate_rows(
         "unclassified_count": sum(item["unclassified_scan_count"] for item in canonical),
         "invalid_time_count": invalid_time_count,
         "classifier_version": MANAGER_V2_CLASSIFIER_VERSION if manager_v2 else CLASSIFIER_VERSION,
-        **({"unassigned_manager_count": unassigned_manager_count} if manager_v2 else {}),
+        **({"unassigned_manager_count": sum(item.get("unassigned_manager_count", 0) for item in canonical)}
+           if manager_v2 else {}),
         "location_counts": [
             {
                 "date": business_date.isoformat(),
