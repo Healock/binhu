@@ -42,6 +42,7 @@ import type { QueryDisplayRow } from '../utils/queryGrid'
 import {
   applyQuerySheetValues,
   buildQuerySheetRows,
+  buildQuerySheetSnapshot,
   canEditQuerySheetCell,
   createQuerySheetClipboardSnapshot,
   isQuerySheetAutomaticTextConversion,
@@ -49,6 +50,7 @@ import {
   QUERY_SHEET_FEATURE_CONFIG,
   QUERY_SHEET_UI_CONFIG,
   querySheetPalette,
+  querySheetRowBackgrounds,
   isQuerySheetExactTextColumn,
   queryInspectorMismatch,
   queryInspectorOptions,
@@ -58,7 +60,6 @@ import {
   QUERY_SHEET_TEXT_FORMAT,
   querySheetCellKey,
   resolveQuerySheetCommitFailureChanges,
-  resolveQuerySheetColumnWidth,
   resolveQuerySheetPasteValues,
   resolveQuerySheetSortRequest,
   resolveQuerySheetThinBorderStyle,
@@ -186,7 +187,7 @@ export function QuerySpreadsheet({
   const themeMode = useAppThemeMode()
   const themeModeRef = useRef(themeMode)
   const filterCriteriaRef = useRef(filterCriteria)
-  const applyAppearanceRef = useRef<((darkMode: boolean) => void) | null>(null)
+  const applyThemeRef = useRef<((darkMode: boolean) => void) | null>(null)
   const viewportSnapshotRef = useRef<QuerySheetViewportSnapshot | null>(null)
   const viewportRestoreCancelledRef = useRef(false)
   const callbacksRef = useRef({
@@ -460,13 +461,18 @@ export function QuerySpreadsheet({
       UniverSheetsFindReplacePreset(),
     )
 
+    const applyTheme = (darkMode: boolean) => univerAPI.toggleDarkMode(darkMode)
+    applyThemeRef.current = applyTheme
+    const snapshot = buildQuerySheetSnapshot(source, sheetRows, columns, canAdd, dependentOptions)
     const workbook = univerAPI.createWorkbook({
       id: workbookId,
       name: businessType,
       locale: LocaleType.ZH_CN,
       sheetOrder: [sheetId],
+      styles: snapshot.styles,
       sheets: {
         [sheetId]: {
+          ...snapshot.sheet,
           id: sheetId,
           name: businessType,
           rowCount: sheetRows.length + 1,
@@ -488,15 +494,6 @@ export function QuerySpreadsheet({
           .setNumberFormat(QUERY_SHEET_TEXT_FORMAT)
       })
     }
-    const initialValues = [
-      columns.map(column => querySheetTextCell(column)),
-      ...sheetRows.map(row => columns.map(column => querySheetTextCell(row.data[column], column))),
-    ]
-    worksheet.getRange(0, 0, initialValues.length, columns.length).setValues(initialValues)
-    applyExactTextFormats(0, initialValues.length)
-    worksheet.setFreeze({ startRow: 1, startColumn: 0, xSplit: 0, ySplit: 1 })
-    worksheet.setRowHeight(0, 36)
-    worksheet.setRowHeights(1, sheetRows.length, 32)
     if (previousViewport?.selection) {
       const selection = previousViewport.selection
       const maxRow = sheetRows.length
@@ -515,67 +512,23 @@ export function QuerySpreadsheet({
         ))
       }
     }
-    columns.forEach((column, index) => {
-      worksheet.setColumnWidth(
-        index,
-        resolveQuerySheetColumnWidth(
-          column,
-          sheetRows.map(row => row.data[column]),
-        ),
-      )
-    })
-
-    const allRange = worksheet.getRange(0, 0, initialValues.length, columns.length)
-    allRange.setWrap(true)
     const thinBorderStyle = resolveQuerySheetThinBorderStyle(univerAPI.Enum)
-    const headerRange = worksheet.getRange(0, 0, 1, columns.length)
-    headerRange.setFontWeight('bold')
-
-    const applyRowAppearance = (rowIndex: number, darkMode: boolean) => {
-      const palette = querySheetPalette(darkMode)
+    const palette = querySheetPalette(false)
+    const applyRowAppearance = (rowIndex: number) => {
       const descriptor = sheetRows[rowIndex]
       if (!descriptor) return
       const worksheetRow = rowIndex + 1
-      const rowRange = worksheet.getRange(worksheetRow, 0, 1, columns.length)
-      let rowBackground = palette.background
-      if (descriptor.kind === 'data') {
-        if (descriptor.data.__conflict) rowBackground = palette.conflict
-        else if (descriptor.data.__pending) rowBackground = palette.pending
+      worksheet.getRange(worksheetRow, 0, 1, columns.length).setFontColor(palette.text)
+      const backgrounds = querySheetRowBackgrounds(source, descriptor, columns, canAdd, dependentOptions)
+      let startColumn = 0
+      for (let endColumn = 1; endColumn <= backgrounds.length; endColumn += 1) {
+        if (backgrounds[endColumn] === backgrounds[startColumn]) continue
+        worksheet.getRange(worksheetRow, startColumn, 1, endColumn - startColumn)
+          .setBackgroundColor(palette[backgrounds[startColumn]])
+        startColumn = endColumn
       }
-      rowRange.setBackgroundColor(rowBackground)
-      rowRange.setFontColor(palette.text)
-      columns.forEach((column, columnIndex) => {
-        if (canEditQuerySheetCell(source, descriptor, column, canAdd)) {
-          worksheet.getRange(worksheetRow, columnIndex).setBackgroundColor(palette.editable)
-        }
-        if (
-          dependentOptions
-          && column === dependentOptions.inspector_column
-          && queryInspectorMismatch(dependentOptions, descriptor.data)
-        ) {
-          worksheet.getRange(worksheetRow, columnIndex).setBackgroundColor(palette.warning)
-        }
-      })
     }
-
-    const applyAppearance = (darkMode: boolean) => {
-      const palette = querySheetPalette(darkMode)
-      univerAPI.toggleDarkMode(darkMode)
-      allRange.setBackgroundColor(palette.background)
-      allRange.setFontColor(palette.text)
-      if (thinBorderStyle !== null) {
-        allRange.setBorder(
-          univerAPI.Enum.BorderType.ALL,
-          thinBorderStyle,
-          palette.border,
-        )
-      }
-      headerRange.setBackgroundColor(palette.header)
-      headerRange.setFontColor(palette.text)
-      sheetRows.forEach((_, rowIndex) => applyRowAppearance(rowIndex, darkMode))
-    }
-    applyAppearanceRef.current = applyAppearance
-    applyAppearance(themeModeRef.current === 'dark')
+    applyTheme(themeModeRef.current === 'dark')
 
     const metaByColumn = Object.fromEntries(columnMeta.map(meta => [meta.field, meta]))
     const buildValidationRule = (options: string[], multiple = false) => univerAPI
@@ -825,7 +778,7 @@ export function QuerySpreadsheet({
           const changedRows = new Set(
             sourceChanges.map(change => sheetRows.findIndex(item => item.data === change.row)),
           )
-          changedRows.forEach(rowIndex => applyRowAppearance(rowIndex, themeModeRef.current === 'dark'))
+          changedRows.forEach(rowIndex => applyRowAppearance(rowIndex))
           const retry = async () => {
             const pending = [...failedRetryChanges.values()].map(change => ({ ...change }))
             await commitSourceChanges(pending)
@@ -900,7 +853,7 @@ export function QuerySpreadsheet({
         changes.map(change => sheetRows.findIndex(item => item.data === change.row)),
       )
       changedRows.forEach(rowIndex => applyInspectorValidation(rowIndex))
-      changedRows.forEach(rowIndex => applyRowAppearance(rowIndex, themeModeRef.current === 'dark'))
+      changedRows.forEach(rowIndex => applyRowAppearance(rowIndex))
 
       const blocked: QuerySheetCellChange[] = []
       const accepted: QuerySheetCellChange[] = []
@@ -957,7 +910,7 @@ export function QuerySpreadsheet({
         appendedRange.setBorder(
           univerAPI.Enum.BorderType.ALL,
           thinBorderStyle,
-          querySheetPalette(themeModeRef.current === 'dark').border,
+          palette.border,
         )
       }
       for (let rowIndex = previousLength; rowIndex < sheetRows.length; rowIndex += 1) {
@@ -974,7 +927,7 @@ export function QuerySpreadsheet({
           }
         })
         applyInspectorValidation(rowIndex)
-        applyRowAppearance(rowIndex, themeModeRef.current === 'dark')
+        applyRowAppearance(rowIndex)
       }
     }
 
@@ -1266,7 +1219,7 @@ export function QuerySpreadsheet({
       cancelViewportRestore()
       resizeObserver?.disconnect()
       disposables.forEach(disposable => disposable.dispose())
-      if (applyAppearanceRef.current === applyAppearance) applyAppearanceRef.current = null
+      if (applyThemeRef.current === applyTheme) applyThemeRef.current = null
       univer.dispose()
       if (mountNode.parentNode === container) mountNode.remove()
     }
@@ -1275,7 +1228,7 @@ export function QuerySpreadsheet({
   }, [businessType, canAdd, columnMeta, columns, dependentOptions, revision, source])
 
   useEffect(() => {
-    applyAppearanceRef.current?.(themeMode === 'dark')
+    applyThemeRef.current?.(themeMode === 'dark')
   }, [themeMode])
 
   useEffect(() => {
