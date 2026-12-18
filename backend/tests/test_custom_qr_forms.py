@@ -1,4 +1,7 @@
+import io
+import json
 import os
+import zipfile
 import sqlite3
 from datetime import datetime
 from types import SimpleNamespace
@@ -7,6 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
+from PIL import Image
 
 os.environ.setdefault("MYSQL_PASSWORD", "test-password")
 os.environ.setdefault("ENCRYPTION_KEY", "test-encryption-key")
@@ -15,7 +19,7 @@ from deps import get_current_user
 from routers import custom_qr_forms as qr
 from services.client_compatibility import ClientCompatibilityMiddleware, should_check_write_version
 from services.custom_qr_forms import FormSchema, validate_answers
-from services.permissions import VENUE_MANAGE, VENUE_VIEW
+from services.permissions import VENUE_EXPORT, VENUE_MANAGE, VENUE_VIEW
 
 
 class Cursor:
@@ -55,6 +59,12 @@ def setup(monkeypatch):
             form_id INTEGER, version INTEGER, schema_json TEXT, published_by INTEGER, published_at TEXT,
             PRIMARY KEY (form_id,version)
         );
+        CREATE TABLE _venue_codes (id INTEGER PRIMARY KEY, name TEXT, status TEXT);
+        CREATE TABLE _workflow_qr_codes (id INTEGER PRIMARY KEY, title TEXT, enabled INTEGER, process_definition_id INTEGER, token TEXT);
+        CREATE TABLE _custom_qr_submission_photos (
+            submission_id INTEGER, field_id TEXT, photo_type TEXT, encrypted_content TEXT,
+            PRIMARY KEY (submission_id, field_id)
+        );
         CREATE TABLE _custom_qr_form_submissions (
             id INTEGER PRIMARY KEY, form_id INTEGER, version INTEGER, submission_key TEXT,
             encrypted_answers TEXT, submitted_at TEXT, UNIQUE(form_id, submission_key)
@@ -76,7 +86,12 @@ def setup(monkeypatch):
         role = request.headers.get("test-role")
         if role is None:
             raise HTTPException(401, "unauthenticated")
-        return {"id": 1, "permissions": [VENUE_VIEW, VENUE_MANAGE] if role == "manage" else [VENUE_VIEW]}
+        permissions = [VENUE_VIEW]
+        if role in {"manage", "export"}:
+            permissions.append(VENUE_MANAGE)
+        if role == "export":
+            permissions.append(VENUE_EXPORT)
+        return {"id": 1, "permissions": permissions}
 
     audits = []
 
@@ -185,3 +200,67 @@ def test_number_date_and_multiple_choice_validate_without_coercion():
     assert validate_answers(schema, {"date": "2026-02-29", "count": "1e9", "items": ["甲", "甲"]}) == ({}, {"date": "invalid", "count": "invalid", "items": "invalid"})
     assert validate_answers(schema, {"date": "2028-02-29", "count": "-1.25", "items": ["乙", "甲"]}) == ({"date": "2028-02-29", "count": "-1.25", "items": ["甲", "乙"]}, {})
     assert validate_answers(schema, {"extra": "private"}) == ({}, {"_form": "unknown_field"})
+
+
+def test_cascade_rules_photos_history_and_private_export(setup):
+    client, conn, _ = setup
+    draft = {"title": "合成验收", "theme": "green", "completion_message": "已收到照片", "fields": [
+        {"id": "kind", "label": "是否拍照", "type": "single", "options": ["是", "否"], "required": True},
+        {"id": "address", "label": "位置", "type": "cascade", "groups": [{"label": "演示小区", "options": ["演示房号"]}], "required": True},
+        {"id": "door", "label": "门牌照片", "type": "photo", "required": True, "show_when": {"field_id": "kind", "equals": "是"}},
+    ]}
+    saved = client.post(BASE, json=draft, headers=ADMIN).json()
+    url = f"{BASE}/{saved['id']}"
+    assert client.post(f"{url}/publish", json={"revision": 1}, headers=ADMIN).status_code == 200
+    token = urlsplit(client.get(f"{url}/qrcode", headers=VIEWER).json()["url"]).fragment
+    assert client.post(f"{PUBLIC}/schema", json={"token": token}).json()["schema"]["theme"] == "green"
+    payload = {"token": token, "version": 1, "submission_key": "a" * 32,
+               "answers": {"kind": "是", "address": ["演示小区", "演示房号"]}}
+    png = io.BytesIO()
+    Image.new("RGB", (2, 2), "red").save(png, "PNG")
+    photo = png.getvalue()
+
+    def send(values, content):
+        return client.post(f"{PUBLIC}/submit", data={"payload": json.dumps(values)},
+                           files={"photo:door": ("test.png", content, "image/png")})
+
+    assert client.post(f"{PUBLIC}/submit", json=payload).json()["detail"]["fields"] == {"door": "required"}
+    assert send(payload, b"not an image").json()["detail"]["fields"] == {"door": "invalid_photo"}
+    assert send(payload, photo + bytes(qr.MAX_PHOTO_BYTES)).json()["detail"]["fields"] == {"door": "invalid_photo"}
+    assert send({**payload, "answers": {**payload["answers"], "address": ["演示小区", "不存在"]}}, photo).json()["detail"]["fields"] == {"address": "invalid"}
+    assert send(payload, photo).json() == {"accepted": True}
+    assert send(payload, photo).json() == {"accepted": True}
+    assert send(payload, photo + b"different").status_code == 409
+    hidden = {**payload, "submission_key": "b" * 32, "answers": {**payload["answers"], "kind": "否"}}
+    assert send(hidden, b"ignored hidden upload").status_code == 200
+    assert conn.execute("SELECT COUNT(*) FROM _custom_qr_submission_photos").fetchone() == (1,)
+    assert conn.execute("SELECT encrypted_content FROM _custom_qr_submission_photos").fetchone()[0] != photo
+    assert client.put(url, json={"revision": 2, "draft": {"title": "新版", "fields": [draft["fields"][0]]}}, headers=ADMIN).status_code == 200
+    assert client.post(f"{url}/publish", json={"revision": 3}, headers=ADMIN).status_code == 200
+    assert urlsplit(client.get(f"{url}/qrcode", headers=VIEWER).json()["url"]).fragment == token
+    records = client.get(f"{url}/submissions", headers=ADMIN).json()["data"]
+    item = f"{url}/submissions/{records[-1]['id']}"
+    detail = client.get(item, headers=ADMIN).json()
+    assert detail["version"] == 1 and detail["schema"]["title"] == draft["title"]
+    assert detail["photos"] == ["door"] and "door" not in detail["answers"]
+    assert client.get(f"{item}/photos/door", headers=VIEWER).status_code == 403
+    assert client.get(f"{item}/photos/door", headers=ADMIN).content == photo
+    assert client.get(f"{item}/export", headers=ADMIN).status_code == 403
+    exported = client.get(f"{item}/export", headers={"test-role": "export"})
+    assert exported.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        assert archive.read("photos/door.png") == photo
+        assert json.loads(archive.read("submission.json"))["version"] == 1
+
+
+def test_one_list_keeps_legacy_and_collection_and_workflow_distinct(setup):
+    client, conn, _ = setup
+    conn.execute("INSERT INTO _venue_codes VALUES (1,'旧场所','active'),(2,'移除','deleted')")
+    conn.execute("INSERT INTO _workflow_qr_codes VALUES (1,'办事入口',1,7,?)", ("1" * 32,))
+    assert client.post(BASE, json={"title": "收集"}, headers=ADMIN).status_code == 201
+    listing = client.get(BASE, params={"unified": True}, headers=VIEWER).json()
+    assert listing["total"] == 3
+    assert {(row["destination"], row["id"]) for row in listing["data"]} == {("collection", 1), ("legacy_venue", 1), ("workflow", 1)}
+    assert client.get(f"{BASE}/workflow/1/qrcode", headers=VIEWER).json()["url"].endswith(f"/workflow/scan?qr={'1' * 32}")
+    assert client.put(f"{BASE}/workflow/1/enabled?enabled=false", headers=ADMIN).status_code == 200
+    assert client.get(f"{BASE}/workflow/1/qrcode", headers=VIEWER).status_code == 404

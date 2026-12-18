@@ -111,15 +111,15 @@ test('场所登记提交不会对错误 HTML 调用无保护的 response.json', 
   assert.match(submitBlock, /readVenueErrorPayload\(response\)/)
 })
 
-test('二维码管理提供饮酒报备创建、查询、双签详情和单份 PDF', () => {
+test('二维码管理保留历史查询、双签详情及旧 PDF', () => {
   const page = readFileSync(new URL('../src/pages/VenueCodeManagement.tsx', import.meta.url), 'utf8')
   const client = readFileSync(new URL('../src/api/client.ts', import.meta.url), 'utf8')
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   const navigation = readFileSync(new URL('../src/navigation/mobileNavigation.ts', import.meta.url), 'utf8')
   assert.match(page, /title="二维码管理"/)
-  assert.match(page, /场所登记码/)
-  assert.match(page, /饮酒报备码/)
-  assert.match(page, /!drinkingForm\?\.exists/)
+  assert.match(page, /历史场所登记/)
+  assert.match(page, /历史饮酒报备/)
+  assert.doesNotMatch(page, /createDrinkingFormCode|rotateDrinkingFormCode|updateDrinkingFormStatus/)
   assert.match(page, /SignaturePreview/)
   assert.match(page, /导出 A4 PDF/)
   assert.match(page, /formatUTCTime\(value, timezone\)/)

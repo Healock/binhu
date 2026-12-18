@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
+import { workflowQrPath, workflowQrToken } from '../utils/workflowQr'
 import { Alert, AutoComplete, Button, Checkbox, Input } from 'antd'
 import {
   LockOutlined,
@@ -24,6 +25,7 @@ export default function Login() {
     ? 'Dev 环境，虚构数据'
     : environment === 'staging' ? '预发布环境，脱敏数据' : '登录系统'
   const navigate = useNavigate()
+  const location = useLocation()
   const storage = getSafeLocalStorage()
   const [initialUsernames] = useState(() => readRememberedUsernames(storage))
   const [initialUsername] = useState(() => readRememberedUsername(storage))
@@ -87,7 +89,8 @@ export default function Login() {
         clearRememberedUsername(storage)
         setRememberedUsernames([])
       }
-      navigate('/', { replace: true })
+      const qr = workflowQrToken(location.search, 'workflow_qr')
+      navigate(qr ? workflowQrPath(qr) : '/', { replace: true })
     } catch (err: any) {
       const message = err?.message || '登录失败'
       setError(

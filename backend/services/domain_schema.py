@@ -820,6 +820,24 @@ async def ensure_registry_schema(cur) -> None:
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """)
     await cur.execute("""
+        CREATE TABLE IF NOT EXISTS _workflow_qr_codes (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            title VARCHAR(100) NOT NULL,
+            process_definition_id BIGINT NOT NULL,
+            token CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+            enabled BOOLEAN NOT NULL DEFAULT TRUE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """)
+    await cur.execute("""
+        CREATE TABLE IF NOT EXISTS _custom_qr_submission_photos (
+            submission_id BIGINT NOT NULL,
+            field_id VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            photo_type VARCHAR(8) NOT NULL,
+            encrypted_content LONGTEXT NOT NULL,
+            PRIMARY KEY (submission_id,field_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """)
+    await cur.execute("""
         CREATE TABLE IF NOT EXISTS _venue_codes (
             id BIGINT AUTO_INCREMENT PRIMARY KEY,
             name VARCHAR(200) NOT NULL,
