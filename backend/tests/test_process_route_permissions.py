@@ -69,7 +69,7 @@ class _FakeCursor:
         self.statements = []
         self.fetches = [
             (7, "sample", "Sample", "", 3, "workflow", 24, 1, 12,
-             '{"fields":[{"key":"reason","type":"textarea"}]}'),
+             '{"fields":[{"key":"reason","type":"textarea"}]}', 45, 1),
             (12, 1, "[]", "published", 5, datetime(2026, 1, 1), datetime(2026, 1, 1)),
         ]
 
@@ -108,6 +108,7 @@ async def test_start_form_receives_current_published_schema_and_version():
     result = await get_process_definition(7, conn=conn, user={"id": 5})
 
     assert result["current_version_id"] == 12
+    assert result["form_version_id"] == 45
     assert result["form_schema"] == {"fields": [{"key": "reason", "type": "textarea"}]}
     assert result["versions"][0]["id"] == 12
     assert len(conn.fake_cursor.statements) == 2
@@ -124,3 +125,89 @@ async def test_process_config_admin_keeps_access_to_all_versions():
 
     assert [item["id"] for item in result["versions"]] == [12, 11]
     assert "ORDER BY version_no DESC" in conn.fake_cursor.statements[1][0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current,form", [(13, 45), (12, 46)])
+async def test_scan_rejects_a_changed_process_or_form_before_starting(current, form):
+    from fastapi import HTTPException
+    from routers.processes import ProcessStartPayload, _check_scanned_version
+
+    cursor = _FakeCursor()
+    cursor.fetches = [(current, form, 3)]
+    payload = ProcessStartPayload(process_version_id=12, form_version_id=45, title="Synthetic")
+    with pytest.raises(HTTPException) as failure:
+        await _check_scanned_version(cursor, 7, payload)
+    assert failure.value.status_code == 409
+    assert failure.value.detail == "process_version_changed"
+
+
+def test_drinking_pdf_keeps_archived_data_and_actual_approval_separate():
+    from fastapi import HTTPException
+    from routers.processes import _drinking_pdf_html
+
+    instance = {"process_code": "drinking_report", "status": "running", "instance_no": "SYN-1",
+                "submitted_at": "2026-01-01", "completed_at": "2026-01-02",
+                "form_schema": {"fields": [{"key": "reporter_name", "label": "归档姓名"}]},
+                "form_data": {"reporter_name": "<img src=evil>"}, "tasks": []}
+    with pytest.raises(HTTPException) as pending:
+        _drinking_pdf_html(instance)
+    assert pending.value.status_code == 409
+    instance["status"] = "completed"
+    with pytest.raises(HTTPException) as unproved:
+        _drinking_pdf_html(instance)
+    assert unproved.value.status_code == 409
+    instance["tasks"] = [{"decision": "approve", "status": "completed", "decided_by": 31,
+                          "decided_at": "2026-01-02", "node_name": "合成审批"}]
+    body = _drinking_pdf_html(instance)
+    assert "归档姓名" in body and "&lt;img src=evil&gt;" in body and "<img" not in body
+    assert "系统审批记录" in body and "合成审批" in body and "<td>31</td>" in body
+    assert "签名" not in body
+
+
+def test_scanned_workflow_requires_module_and_create_permission_and_resolves_only_current():
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from fastapi import Depends, FastAPI, HTTPException, Request
+    from fastapi.testclient import TestClient
+    from deps import get_current_user, require_module
+    from routers.custom_qr_forms import form_db
+    from routers.workflow import get_workflow_db
+
+    @asynccontextmanager
+    async def registry_cursor():
+        cursor = _FakeCursor()
+        cursor.fetches = [(7,)] if enabled else [None]
+        yield cursor
+
+    enabled = True
+    scans = []
+
+    async def workflow_db():
+        connection = _FakeConnection()
+        scans.append(connection.fake_cursor)
+        yield connection
+
+    async def actor(request: Request):
+        role = request.headers.get("test-role")
+        if not role:
+            raise HTTPException(401, "login required")
+        return {"id": 5, "role": "member", "available_modules": [] if role == "wrong_unit" else ["workflow"],
+                "permissions": ["workflow.ticket.view"] if role == "viewer" else ["workflow.ticket.create"]}
+
+    app = FastAPI()
+    app.include_router(router, dependencies=[Depends(require_module("workflow"))])
+    app.dependency_overrides.update({get_current_user: actor, get_workflow_db: workflow_db,
+                                     form_db: lambda: SimpleNamespace(cursor=registry_cursor)})
+    with TestClient(app) as client:
+        url = f"/api/processes/qr/{'a' * 32}"
+        assert client.get(url).status_code == 401
+        assert client.get(url, headers={"test-role": "wrong_unit"}).status_code == 403
+        assert client.get(url, headers={"test-role": "viewer"}).status_code == 403
+        result = client.get(url, headers={"test-role": "starter"})
+        assert result.status_code == 200
+        assert [(item["id"], item["status"]) for item in result.json()["versions"]] == [(12, "published")]
+        assert len(scans) == 1 and all(query.startswith("SELECT") for query, _ in scans[0].statements)
+        enabled = False
+        assert client.get(url, headers={"test-role": "starter"}).status_code == 404
+        assert client.get("/api/processes/qr/invalid", headers={"test-role": "starter"}).status_code == 404

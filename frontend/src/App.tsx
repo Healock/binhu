@@ -53,6 +53,7 @@ import {
   shouldUsePoliceDispatchWorkbench,
 } from './utils/mobileTaskRouting'
 
+const QrFormWorkbench = lazy(() => import('./pages/QrFormWorkbench'))
 const DataQuery = lazy(() => import('./pages/DataQuery'))
 const TaskFlowLab = lazy(() => import('./pages/TaskFlowLab'))
 const ReteTaskFlowLab = lazy(() => import('./pages/ReteTaskFlowLab'))
@@ -190,12 +191,17 @@ function App() {
               </Route>
               <Route element={<ProtectedRoute requireModule="community_police" requirePermission="venue.view" />}>
                 <Route path="/qr-codes" element={<VenueCodeManagement />} />
+                <Route path="/qr-codes/workbench" element={<LazyPage><QrFormWorkbench /></LazyPage>} />
+                <Route path="/qr-codes/workbench/:id" element={<LazyPage><QrFormWorkbench /></LazyPage>} />
                 <Route path="/venue-codes" element={<Navigate to="/qr-codes" replace />} />
               </Route>
               <Route element={<ProtectedRoute requireModule="community_police" requirePermission="registry.property.view" />}>
                 <Route path="/registry" element={<RegistryManagement />} />
               </Route>
               <Route path="/watch-people" element={<Navigate to="/registry" replace />} />
+              <Route element={<ProtectedRoute requireModule="workflow" requirePermission="workflow.ticket.create" />}>
+                <Route path="/workflow/scan" element={<ProcessCenter scanOnly />} />
+              </Route>
               <Route element={<ProtectedRoute requireModule="workflow" requirePermission="workflow.ticket.view" />}>
                 <Route path="/workflow" element={<ProcessCenter />} />
               </Route>

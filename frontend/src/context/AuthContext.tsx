@@ -1,3 +1,4 @@
+import { workflowQrToken } from '../utils/workflowQr'
 import { clearRecentAnnotations } from '../utils/addressAnnotation'
 import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react'
 import {
@@ -122,6 +123,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const targetEnvironment = environmentForUsername(username)
     const prefix = environmentPath()
     assertLoginEnvironmentEntry(targetEnvironment, prefix)
+    if (!prefix && workflowQrToken(window.location.search, 'workflow_qr') && targetEnvironment !== 'production') {
+      throw new Error('请使用正式环境账号登录此工单二维码')
+    }
     setApiEnvironment(targetEnvironment)
     setEnvironment(targetEnvironment)
     try {

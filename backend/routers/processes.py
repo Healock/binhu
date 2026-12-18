@@ -5,7 +5,11 @@
 
 from __future__ import annotations
 
+import html
 import json
+
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -13,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from deps import get_current_user, has_permission
 from routers.workflow import get_workflow_db
+from routers.custom_qr_forms import form_db, workflow_code_destination
 from services.permissions import (
     WORKFLOW_CONFIG_MANAGE,
     WORKFLOW_TICKET_CREATE,
@@ -82,6 +87,7 @@ class ProcessStartPayload(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=5000)
     form_data: dict[str, Any] = Field(default_factory=dict)
+    form_version_id: int | None = Field(default=None, gt=0)
 
 
 class ProcessDecisionPayload(BaseModel):
@@ -298,7 +304,7 @@ async def get_process_definition(process_definition_id: int, conn=Depends(get_wo
         await cur.execute(
             "SELECT process.id,process.code,process.name,process.description,process.form_definition_id,"
             "process.module_id,process.default_due_hours,process.enabled,process.current_version_id,"
-            "form_version.schema_json FROM process_definitions process "
+            "form_version.schema_json,form_version.id,form_definition.enabled FROM process_definitions process "
             "LEFT JOIN form_definitions form_definition ON form_definition.id=process.form_definition_id "
             "LEFT JOIN form_versions form_version ON form_version.id=form_definition.current_version_id "
             "AND form_version.form_definition_id=form_definition.id AND form_version.status='published' "
@@ -332,6 +338,7 @@ async def get_process_definition(process_definition_id: int, conn=Depends(get_wo
         "form_definition_id": row[4], "module_id": row[5], "default_due_hours": row[6],
         "enabled": bool(row[7]), "current_version_id": row[8],
         "form_schema": json.loads(row[9]) if isinstance(row[9], str) else row[9],
+        "form_version_id": row[10], "form_enabled": bool(row[11]),
         "versions": [{"id": int(version[0]), "version_no": version[1],
                        "nodes": json.loads(version[2]) if isinstance(version[2], str) else version[2],
                        "status": version[3], "published_by": version[4],
@@ -388,12 +395,52 @@ async def get_process_form_defaults(process_version_id: int,
     return {"process_version_id": process_version_id, "form_data": defaults}
 
 
+@router.get("/qr/{token}")
+async def get_scanned_process(token: str, user: dict = Depends(require_permission(WORKFLOW_TICKET_CREATE)),
+                              conn=Depends(get_workflow_db), registry=Depends(form_db)):
+    result = await get_process_definition(await workflow_code_destination(registry, token), conn, user)
+    current = next((v for v in result["versions"] if v["id"] == result["current_version_id"] and v["status"] == "published"), None)
+    if not result["enabled"] or not current or (result["form_definition_id"] and (not result["form_enabled"] or not result["form_schema"])):
+        raise HTTPException(404, "流程当前不可发起")
+    result["versions"] = [current]
+    return result
+
+
+async def _check_scanned_version(cur, definition_id, payload):
+    await cur.execute("""
+        SELECT p.current_version_id,fv.id,p.form_definition_id
+        FROM process_definitions p JOIN process_versions v ON v.id=p.current_version_id AND v.process_definition_id=p.id
+        LEFT JOIN form_definitions f ON f.id=p.form_definition_id AND f.enabled=1
+        LEFT JOIN form_versions fv ON fv.id=f.current_version_id AND fv.form_definition_id=f.id AND fv.status='published'
+        WHERE p.id=%s AND p.enabled=1 AND v.status='published' FOR UPDATE
+    """, (definition_id,))
+    row = await cur.fetchone()
+    if not row or not row[0] or (row[2] and not row[1]):
+        raise HTTPException(404, "流程当前不可发起")
+    if row[0] != payload.process_version_id or row[1] != payload.form_version_id:
+        raise HTTPException(409, "process_version_changed")
+
+
 @router.post("/instances")
 async def start_process(payload: ProcessStartPayload, conn=Depends(get_workflow_db),
                         user: dict = Depends(require_permission(WORKFLOW_TICKET_CREATE))):
+    return await _start_process(payload, conn, user)
+
+
+@router.post("/qr/{token}/instances")
+async def start_scanned_process(token: str, payload: ProcessStartPayload,
+                                user: dict = Depends(require_permission(WORKFLOW_TICKET_CREATE)),
+                                conn=Depends(get_workflow_db), registry=Depends(form_db)):
+    definition_id = await workflow_code_destination(registry, token)
+    return await _start_process(payload, conn, user, definition_id)
+
+
+async def _start_process(payload, conn, user, definition_id=None):
     try:
         await conn.begin()
         async with conn.cursor() as cur:
+            if definition_id is not None:
+                await _check_scanned_version(cur, definition_id, payload)
             result = await ProcessEngine(cur).start(
                 process_version_id=payload.process_version_id, requester_user_id=int(user["id"]),
                 title=payload.title, description=payload.description, form_data=payload.form_data,
@@ -402,6 +449,9 @@ async def start_process(payload: ProcessStartPayload, conn=Depends(get_workflow_
     except ProcessValidationError as exc:
         await conn.rollback()
         raise _error(exc) from exc
+    except HTTPException:
+        await conn.rollback()
+        raise
     except Exception as exc:
         await conn.rollback()
         raise HTTPException(409, "流程实例创建失败") from exc
@@ -485,7 +535,7 @@ async def list_process_instances(scope: str = Query("mine", pattern="^(mine|all)
         await cur.execute(
             "SELECT instance.id,instance.instance_no,instance.process_definition_id,instance.process_version_id,"
             "instance.title,instance.description,instance.requester_user_id,instance.status,instance.current_node_key,"
-            "instance.form_data,instance.submitted_at,instance.completed_at,definition.name "
+            "instance.form_data,instance.submitted_at,instance.completed_at,definition.name,definition.code "
             "FROM process_instances instance JOIN process_definitions definition ON definition.id=instance.process_definition_id "
             f"WHERE {' AND '.join(where)} ORDER BY instance.created_at DESC LIMIT %s OFFSET %s", tuple(page_params),
         )
@@ -510,7 +560,7 @@ async def get_process_instance(instance_id: int, conn=Depends(get_workflow_db),
         await cur.execute(
             "SELECT instance.id,instance.instance_no,instance.process_definition_id,instance.process_version_id,"
             "instance.title,instance.description,instance.requester_user_id,instance.status,instance.current_node_key,"
-            "instance.form_data,instance.submitted_at,instance.completed_at,definition.name "
+            "instance.form_data,instance.submitted_at,instance.completed_at,definition.name,definition.code "
             "FROM process_instances instance JOIN process_definitions definition ON definition.id=instance.process_definition_id "
             "WHERE instance.id=%s", (instance_id,),
         )
@@ -530,8 +580,69 @@ async def get_process_instance(instance_id: int, conn=Depends(get_workflow_db),
         tasks = [_task_summary(row) for row in await cur.fetchall()]
         await cur.execute("SELECT id,task_id,event_type,actor_user_id,from_status,to_status,detail_json,created_at FROM process_events WHERE instance_id=%s ORDER BY id", (instance_id,))
         events = [{"id": int(row[0]), "task_id": row[1], "event_type": row[2], "actor_user_id": row[3], "from_status": row[4], "to_status": row[5], "detail": _json_value(row[6], {}), "created_at": row[7]} for row in await cur.fetchall()]
-        form_schema = await ProcessEngine(cur)._process_form_schema(int(instance[2]))
-    return {"id": int(instance[0]), "instance_no": instance[1], "process_definition_id": instance[2], "process_version_id": instance[3], "title": instance[4], "description": instance[5], "requester_user_id": instance[6], "status": instance[7], "current_node_key": instance[8], "form_data": _json_value(instance[9], {}), "submitted_at": instance[10], "completed_at": instance[11], "process_name": instance[12], "tasks": tasks, "events": events, "form_schema": form_schema}
+        submitted = next((event["detail"] for event in reversed(events)
+                          if event["event_type"] in {"instance_submitted", "task_resubmitted"}), {})
+        form_data = _json_value(instance[9], {})
+        if instance[7] == "completed" and instance[13] == "drinking_report":
+            # Current form definitions may change after submission or resubmission.
+            form_schema = submitted.get("form_schema_snapshot", {})
+            form_data = submitted.get("form_snapshot", form_data)
+        elif instance[7] == "completed" and "form_schema_snapshot" in submitted:
+            form_schema = submitted["form_schema_snapshot"]
+        else:
+            form_schema = await ProcessEngine(cur)._process_form_schema(int(instance[2]))
+    return {"id": int(instance[0]), "instance_no": instance[1], "process_definition_id": instance[2], "process_version_id": instance[3], "title": instance[4], "description": instance[5], "requester_user_id": instance[6], "status": instance[7], "current_node_key": instance[8], "form_data": form_data, "submitted_at": instance[10], "completed_at": instance[11], "process_name": instance[12], "tasks": tasks, "events": events, "form_schema": form_schema, "process_code": instance[13]}
+
+
+_DRINKING_LABELS = {
+    "reporter_name": "姓名", "unit_position": "单位职务", "unit_position_detail": "单位职务（补充）", "drinking_at": "饮酒时间", "drinking_place": "饮酒地点",
+    "reason": "饮酒事由", "inviter": "邀约人", "travel_method": "出行方式", "responsible_leader_user_id": "责任领导账号编号",
+    "notes": "备注", "family_phone": "家属电话", "participants": "参加人员", "direct_leader": "直属领导",
+    "public_funds": "是否公款吃喝", "service_banquet": "是否接受管理服务对象等宴请",
+    "hidden_place": "是否在隐蔽场所", "cronyism": "是否存在请托等问题",
+}
+
+
+def _drinking_pdf_html(instance):
+    if instance["process_code"] != "drinking_report":
+        raise HTTPException(404, "该流程没有报备表导出")
+    if instance["status"] != "completed":
+        raise HTTPException(409, "流程办结后才能导出报备表")
+    approvals = [task for task in instance["tasks"] if task["decision"] in {"approve", "complete"}
+                 and task["status"] == "completed" and task["decided_by"] and task["decided_at"]]
+    if not approvals:
+        raise HTTPException(409, "流程缺少可核验的审批记录")
+    escape = lambda value: html.escape(str(value if value is not None else "—"))
+    archived_fields = instance["form_schema"].get("fields", [])
+    labels = {field["key"]: field.get("label") or field.get("name") or field["key"]
+              for field in archived_fields if "key" in field and field.get("type") not in {"static", "group", "attachment"}} if archived_fields else _DRINKING_LABELS
+    details = "".join(f"<tr><th>{escape(label)}</th><td>{escape(instance['form_data'][key])}</td></tr>"
+                      for key, label in labels.items() if key in instance["form_data"])
+    evidence = "".join(f"<tr><td>{escape(task['node_name'])}</td><td>{escape(task['decided_by'])}</td><td>{escape(task['decided_at'])} UTC</td><td>{'同意' if task['decision'] == 'approve' else '已办理'}</td></tr>" for task in approvals)
+    return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
+        @page {{ size: A4; margin: 22mm; }} body {{ font-family: 'Noto Sans CJK SC', sans-serif; font-size: 11pt; }}
+        h1 {{ text-align: center; font-size: 21pt; }} table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
+        th,td {{ border: 1px solid #999; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }}
+        th {{ background: #f5f5f5; }} tr {{ break-inside: avoid; }}
+        </style><h1>饮酒报备表</h1><p>工单编号：{escape(instance['instance_no'])}</p>
+        <p>提交时间：{escape(instance['submitted_at'])} UTC　办结时间：{escape(instance['completed_at'])} UTC</p>
+        <h2>申报内容</h2><table><tbody>{details}</tbody></table><h2>系统审批记录</h2>
+        <table><thead><tr><th>节点</th><th>处理人账号编号</th><th>处理时间</th><th>结果</th></tr></thead><tbody>{evidence}</tbody></table></html>"""
+
+
+@router.get("/instances/{instance_id}/drinking-report.pdf")
+async def export_completed_drinking_report(instance_id: int, conn=Depends(get_workflow_db),
+                                           user=Depends(require_permission(WORKFLOW_TICKET_VIEW))):
+    instance = await get_process_instance(instance_id, conn, user)
+    source = _drinking_pdf_html(instance)
+
+    try:
+        from weasyprint import HTML
+    except (ImportError, OSError):
+        raise HTTPException(503, "PDF 生成服务暂不可用") from None
+
+    content = await run_in_threadpool(HTML(string=source).write_pdf)
+    return Response(content, media_type="application/pdf", headers={"Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="drinking-report-{instance_id}.pdf"'})
 
 
 @router.post("/tasks/{task_id}/decision")

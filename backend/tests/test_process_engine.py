@@ -268,9 +268,9 @@ class _MemoryCursor:
             t = self.tasks.get(params[0])
             self._one = (params[0], t["instance"], t["node"], t["order"], t["status"],
                          json.dumps(t["assignees"]), t["name"]) if t else None
-        elif query.startswith("SELECT process_version_id,requester_user_id,form_data,status FROM process_instances"):
+        elif query.startswith("SELECT process_version_id,requester_user_id,form_data,status,process_definition_id FROM process_instances"):
             i = self.instances.get(params[0])
-            self._one = (i["version_id"], i["requester"], json.dumps(i["form_data"]), i["status"]) if i else None
+            self._one = (i["version_id"], i["requester"], json.dumps(i["form_data"]), i["status"], i["process_id"]) if i else None
         elif query.startswith("SELECT process_version_id FROM process_instances WHERE id="):
             i = self.instances.get(params[0])
             self._one = (i["version_id"],) if i else None

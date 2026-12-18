@@ -635,11 +635,6 @@ class ProcessEngine:
         row = await self.cur.fetchone()
         return parse_json(row[0], []) if row else []
 
-    async def _validate_process_form(self, process_id: int, data: dict[str, Any]) -> None:
-        schema = await self._process_form_schema(process_id)
-        if schema:
-            validate_form_data(schema, data)
-
     async def _process_form_schema(self, process_id: int) -> dict[str, Any]:
         await self.cur.execute(
             "SELECT definition.form_definition_id,form_definition.current_version_id,form_version.schema_json,definition.code "
@@ -656,19 +651,15 @@ class ProcessEngine:
         schema = await self._process_form_schema(process_id)
         return await resolve_form_defaults(self.cur, requester_user_id, schema) if schema else {}
 
-    async def _validate_process_form_from_instance(self, instance_id: int, data: dict[str, Any]) -> None:
-        await self.cur.execute("SELECT process_definition_id FROM process_instances WHERE id=%s", (instance_id,))
-        row = await self.cur.fetchone()
-        if row:
-            await self._validate_process_form(int(row[0]), data)
-
     async def start(self, *, process_version_id: int, requester_user_id: int,
                     title: str, description: str = "", form_data: dict[str, Any] | None = None,
                     now=None) -> dict[str, Any]:
         process_id, nodes = await self._version(process_version_id)
-        data = await self.default_form_data(process_version_id, requester_user_id)
+        schema = await self._process_form_schema(process_id)
+        data = await resolve_form_defaults(self.cur, requester_user_id, schema) if schema else {}
         data.update(form_data or {})
-        await self._validate_process_form(process_id, data)
+        if schema:
+            validate_form_data(schema, data)
         instance_no = _instance_no()
         await self.cur.execute(
             "INSERT INTO process_instances (instance_no,process_definition_id,process_version_id,title,description,requester_user_id,status,current_node_key,form_data,submitted_at) "
@@ -678,13 +669,13 @@ class ProcessEngine:
         )
         instance_id = int(self.cur.lastrowid)
         await self._event(instance_id, None, "instance_submitted", requester_user_id,
-                          "", "running", {"form_snapshot": data})
+                          "", "running", {"form_snapshot": data, "form_schema_snapshot": schema})
         await self._create_task(instance_id, nodes[0], 0, requester_user_id, data, now=now)
         return {"id": instance_id, "instance_no": instance_no, "process_version_id": process_version_id}
 
     async def _nodes_for_instance(self, instance_id: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         await self.cur.execute(
-            "SELECT process_version_id,requester_user_id,form_data,status FROM process_instances WHERE id=%s FOR UPDATE",
+            "SELECT process_version_id,requester_user_id,form_data,status,process_definition_id FROM process_instances WHERE id=%s FOR UPDATE",
             (instance_id,),
         )
         row = await self.cur.fetchone()
@@ -692,7 +683,7 @@ class ProcessEngine:
             raise ProcessValidationError("流程实例不存在")
         _, nodes = await self._version(int(row[0]))
         return nodes, {"version_id": int(row[0]), "requester": int(row[1]),
-                       "form_data": parse_json(row[2], {}), "status": str(row[3])}
+                       "form_data": parse_json(row[2], {}), "status": str(row[3]), "process_id": int(row[4])}
 
     async def decide(self, *, task_id: int, actor_user_id: int, decision: str,
                      note: str = "", now=None) -> dict[str, Any]:
@@ -755,7 +746,9 @@ class ProcessEngine:
         nodes, instance = await self._nodes_for_instance(instance_id)
         if instance["requester"] != int(requester_user_id) or instance["status"] != "returned":
             raise ProcessValidationError("只有被退回的本人可以重提")
-        await self._validate_process_form_from_instance(instance_id, form_data)
+        schema = await self._process_form_schema(instance["process_id"])
+        if schema:
+            validate_form_data(schema, form_data)
         await self.cur.execute(
             "SELECT node_key,task_order FROM process_tasks WHERE instance_id=%s AND status='returned' ORDER BY id DESC LIMIT 1",
             (instance_id,),
@@ -770,7 +763,7 @@ class ProcessEngine:
                                (json.dumps(form_data, ensure_ascii=False), node["node_key"], instance_id))
         task_id = await self._create_task(instance_id, node, int(row[1]), requester_user_id, form_data, now=now)
         await self._event(instance_id, task_id, "task_resubmitted", requester_user_id, "returned", "running",
-                          {"form_snapshot": form_data})
+                          {"form_snapshot": form_data, "form_schema_snapshot": schema})
         return {"instance_id": instance_id, "task_id": task_id, "status": "running"}
 
     async def admin_intervene(self, *, instance_id: int, actor_user_id: int,

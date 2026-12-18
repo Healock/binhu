@@ -1,3 +1,5 @@
+import { workflowQrLogin, workflowQrToken } from './workflowQr.ts'
+
 export type AppEnvironment = 'production' | 'staging' | 'development' | 'shadow'
 
 export interface ApiEnvironmentSnapshot {
@@ -47,6 +49,7 @@ export function getApiEnvironment(): AppEnvironment {
     const path = window.location.pathname.toLowerCase()
     if (path === '/staging' || path.startsWith('/staging/')) return 'staging'
     if (path === '/dev' || path.startsWith('/dev/')) return 'development'
+    if (path === '/workflow/scan' || (path === '/login' && workflowQrToken(window.location.search, 'workflow_qr'))) return 'production'
   }
   const stored = safeSessionStorage()?.getItem(STORAGE_KEY)
   if (stored === 'staging' || stored === 'development' || stored === 'shadow') return stored
@@ -61,7 +64,11 @@ export function environmentPath(): string {
 }
 
 export function environmentLoginPath(): string {
-  return `${environmentPath()}/login`
+  const prefix = environmentPath()
+  const pathname = typeof window === 'undefined' ? '' : window.location.pathname
+  const qr = pathname === `${prefix}/workflow/scan` ? workflowQrToken(window.location.search)
+    : pathname === `${prefix}/settings/account-security` ? workflowQrToken(window.location.search, 'workflow_qr') : null
+  return `${prefix}${qr ? workflowQrLogin(qr) : '/login'}`
 }
 
 export function setApiEnvironment(environment: AppEnvironment): void {

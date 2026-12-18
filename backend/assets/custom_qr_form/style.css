@@ -23,3 +23,7 @@ textarea { resize: vertical; }
 button { cursor: pointer; }
 #submit { background: #154d9f; color: #fff; }
 #submit:disabled { opacity: .65; cursor: wait; }
+
+[hidden] { display: none !important; }
+html[data-theme="green"] button[type="submit"] { background: #087744; }
+html[data-theme="slate"] button[type="submit"] { background: #475569; }

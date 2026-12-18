@@ -228,7 +228,7 @@ export async function createDrinkingFormCode(): Promise<Record<string, unknown>>
 export async function updateDrinkingFormStatus(status: 'active' | 'inactive'): Promise<Record<string, unknown>> { return (await api.patch('/public-forms/drinking-report/status', { status })).data }
 export async function rotateDrinkingFormCode(): Promise<Record<string, unknown>> { return (await api.post('/public-forms/drinking-report/rotate', {})).data }
 export async function getDrinkingFormQr(): Promise<{ url: string; image_url?: string; display_name: string }> { const data = (await api.get('/public-forms/drinking-report/qrcode')).data; return { ...data, image_url: resolveVenueCodeQrImageUrl(data.image_url) } }
-export type CustomQrFieldType = 'text' | 'textarea' | 'number' | 'single' | 'multiple' | 'date'
+export type CustomQrFieldType = 'text' | 'textarea' | 'number' | 'single' | 'multiple' | 'date' | 'cascade' | 'photo'
 export interface CustomQrField {
   id: string
   label: string
@@ -236,21 +236,38 @@ export interface CustomQrField {
   help: string
   required: boolean
   options: string[]
+  groups?: { label: string; options: string[] }[]
+  show_when?: { field_id: string; equals: string } | null
 }
-export interface CustomQrSchema { title: string; description: string; fields: CustomQrField[] }
+export interface CustomQrSchema { title: string; description: string; fields: CustomQrField[]; theme?: 'blue' | 'green' | 'slate'; completion_message?: string }
 export interface CustomQrFormInfo { id: number; revision: number; published_version: number | null; enabled: boolean }
 export interface CustomQrSubmission { id: number; version: number; submitted_at: string }
-export type CustomQrSubmissionDetail = CustomQrSubmission & { schema: CustomQrSchema; answers: Record<string, string | string[]> }
+export type CustomQrSubmissionDetail = CustomQrSubmission & { schema: CustomQrSchema; answers: Record<string, string | string[]>; photos: string[] }
 
 const customQrFormsPath = '/custom-qr-forms'
 export const customQrFormsApi = {
-  async list(page: number): Promise<{ data: (CustomQrFormInfo & { title: string })[]; total: number }> {
-    return (await api.get(customQrFormsPath, { params: { page } })).data
+  async list(page: number): Promise<{ data: (CustomQrFormInfo & { title: string; destination: 'collection' | 'workflow' | 'legacy_venue' })[]; total: number }> {
+    return (await api.get(customQrFormsPath, { params: { page, unified: true } })).data
   },
   async get(id: number): Promise<CustomQrFormInfo & { draft: CustomQrSchema }> {
     return (await api.get(`${customQrFormsPath}/${id}`)).data
   },
-  async create(draft: CustomQrSchema) { await api.post(customQrFormsPath, draft) },
+  async create(draft: CustomQrSchema): Promise<{ id: number }> { return (await api.post(customQrFormsPath, draft)).data },
+  async workflowOptions(): Promise<{ data: { id: number; name: string }[] }> {
+    return (await api.get(`${customQrFormsPath}/workflow/options`)).data
+  },
+  async createWorkflow(title: string, process_definition_id: number) {
+    return (await api.post(`${customQrFormsPath}/workflow`, { title, process_definition_id })).data
+  },
+  async setWorkflowEnabled(id: number, enabled: boolean) {
+    await api.put(`${customQrFormsPath}/workflow/${id}/enabled`, null, { params: { enabled } })
+  },
+  async workflowQr(id: number): Promise<{ url: string; image_url: string }> {
+    return (await api.get(`${customQrFormsPath}/workflow/${id}/qrcode`)).data
+  },
+  async exportSubmission(id: number, submission: number): Promise<Blob> {
+    return (await api.get(`${customQrFormsPath}/${id}/submissions/${submission}/export`, { responseType: 'blob' })).data
+  },
   async edit(id: number, revision: number, draft: CustomQrSchema) { await api.put(`${customQrFormsPath}/${id}`, { revision, draft }) },
   async changeState(id: number, revision: number, action: 'publish' | 'disable') {
     await api.post(`${customQrFormsPath}/${id}/${action}`, { revision })
@@ -5641,6 +5658,15 @@ export const processApi = {
   },
   async definitions() {
     return (await api.get('/processes/definitions', activeRequest)).data as { data: any[] }
+  },
+  async scanned(token: string) {
+    return (await api.get(`/processes/qr/${token}`, activeRequest)).data
+  },
+  async startScanned(token: string, payload: Record<string, unknown>) {
+    return (await api.post(`/processes/qr/${token}/instances`, payload, activeRequest)).data
+  },
+  async drinkingPdf(id: number): Promise<Blob> {
+    return (await api.get(`/processes/instances/${id}/drinking-report.pdf`, { responseType: 'blob' })).data
   },
   async definition(id: number) {
     return (await api.get(`/processes/definitions/${id}`, activeRequest)).data
