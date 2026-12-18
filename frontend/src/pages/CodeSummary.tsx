@@ -72,10 +72,16 @@ function columns(source: CodeSummarySource) {
   }
   return [
     ...base,
-    { title: '活跃账户', dataIndex: 'active_accounts', key: 'active_accounts' },
+    { title: '活跃账户', dataIndex: 'active_accounts', key: 'active_accounts', render: (_, row) => activeAccounts(row) },
     { title: '产生指令数', dataIndex: 'instruction_count', key: 'instruction_count' },
     { title: '有效预警率', dataIndex: 'effective_warning_rate', key: 'effective_warning_rate', render: percent },
   ]
+}
+
+function activeAccounts(row: CodeSummaryRow): string | number {
+  const count = row.active_accounts ?? 0
+  if (!row.unassigned_manager_count) return count
+  return count ? `${count}（部分匹配）` : '待补齐'
 }
 
 function summaryRows(report: CodeSummaryReport | null, includeTotal: boolean): CodeSummaryRow[] {
@@ -103,7 +109,7 @@ const EXPORT_COLUMNS = {
 function exportTable(report: CodeSummaryReport, source: CodeSummarySource) {
   const mapping = EXPORT_COLUMNS[source]
   const mapRow = (row: CodeSummaryRow) => Object.fromEntries(
-    mapping.map(([label, key]) => [label, row[key as keyof CodeSummaryRow] ?? 0]),
+    mapping.map(([label, key]) => [label, key === 'active_accounts' ? activeAccounts(row) : row[key as keyof CodeSummaryRow] ?? 0]),
   )
   return {
     sheet: source === 'peace' ? '平安码' : '管家码',

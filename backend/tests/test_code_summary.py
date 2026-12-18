@@ -54,6 +54,13 @@ class FakeCursor:
             self.connection.run_params = params
             self.connection.next_run_id += 1
             self.lastrowid = self.connection.next_run_id
+        elif normalized.startswith("SELECT snapshot.business_date"):
+            source, start, end = params[1:4]
+            self.results = [
+                (row[1], row[2], row[3], *row[4:16], self.connection.run_params[-1])
+                for row in self.connection.snapshots
+                if row[0] == source and start <= row[1] <= end
+            ]
         elif normalized.startswith("SELECT `创建时间` FROM t_fullchain"):
             if self.connection.fullchain_query_error:
                 raise RuntimeError("database unavailable")

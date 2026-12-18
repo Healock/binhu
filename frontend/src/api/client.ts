@@ -3522,6 +3522,7 @@ export interface CodeSummaryRow {
   social_scan_count?: number
   unclassified_scan_count?: number
   active_accounts?: number
+  unassigned_manager_count?: number
   instruction_count: number
   effective_warning_rate: number
   new_registration_count?: number
@@ -3795,14 +3796,7 @@ export async function getVisitSummary(
   return data
 }
 
-export type ManagerCodeImportReferences = {
-  business_codes?: File
-  registrations?: File
-  roster?: File
-  coordinators?: string
-}
-
-export async function importCodeSummary(source: CodeSummarySource, file: File, references?: ManagerCodeImportReferences): Promise<{
+export async function importCodeSummary(source: CodeSummarySource, file: File): Promise<{
   run_id: number
   status: 'success' | 'warning'
   start_date: string
@@ -3817,9 +3811,6 @@ export async function importCodeSummary(source: CodeSummarySource, file: File, r
 }> {
   const formData = new FormData()
   formData.append('file', file)
-  for (const [key, value] of Object.entries(references ?? {})) {
-    if (value) formData.append(key, value)
-  }
   const { data } = await api.post(`/code-summaries/imports/${source}`, formData, { timeout: 300_000 })
   return data
 }

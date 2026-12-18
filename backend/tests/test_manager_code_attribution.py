@@ -197,3 +197,61 @@ async def test_manager_v2_multipart_upload_persists_only_aggregates(monkeypatch)
     assert conn.snapshots[0][-1] == conn.run_params[-2] == "manager-v2"
     for sensitive in (resident_doc, manager_doc, house, "13000000001", "示例甲"):
         assert all(sensitive not in str(output) for output in (response.json(), conn.snapshots, conn.run_params, audit_records))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registry", ["ready", "disabled", "unavailable"])
+async def test_manager_v2_accepts_one_file_and_reports_attribution_coverage(monkeypatch, registry):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from database import get_db
+    from test_code_summary import FakeConnection
+    from routers import code_summaries
+
+    monkeypatch.setattr(settings, "REGISTRY_FEATURE_ENABLED", registry != "disabled")
+    station = settings.VISIT_SOURCE_POLICE_NAME
+    known_house, missing_house = "样例花园1幢101室", "样例花园1幢102室"
+    file, _ = book(SCAN, [
+        (identifier(1), "2026-01-02 09:00:00", known_house, station, "未登记"),
+        (identifier(2), "2026-01-02 09:00:00", missing_house, station, "地址待变更"),
+        (identifier(1), "2026-01-03 09:00:00", known_house, station, "地址不一致"),
+    ])
+    loaded = []
+
+    async def load(pool, addresses):
+        loaded.append(addresses)
+        if registry == "unavailable":
+            raise TimeoutError
+        return [(1, known_house, 1, "示例甲", identifier(3), None, None)]
+
+    async def audit(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(code_summaries.db_manager, "get_pool", lambda _: object())
+    monkeypatch.setattr(code_summaries, "load_manager_registry_rows", load)
+    monkeypatch.setattr(code_summaries, "record_admin_audit", audit)
+    conn = FakeConnection()
+    app = FastAPI()
+    app.include_router(code_summaries.router)
+    for route in app.routes:
+        if getattr(route, "path", "") in {"/api/code-summaries/imports/{source}", "/api/code-summaries/search"}:
+            permission = next(d.call for d in route.dependant.dependencies if d.call is not get_db)
+            app.dependency_overrides[permission] = lambda: {"id": 1}
+    app.dependency_overrides[get_db] = lambda: conn
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post("/api/code-summaries/imports/manager", files={"file": ("scans.xlsx", file)})
+        assert response.status_code == 200, response.json()
+        assert response.json()["unassigned_manager_count"] == (1 if registry == "ready" else 3)
+        assert response.json()["status"] == "warning"
+        report = await client.post("/api/code-summaries/search", json={
+            "source": "manager", "start_date": "2026-01-02", "end_date": "2026-01-03",
+        })
+        assert report.status_code == 200, report.json()
+    assert loaded == ([] if registry == "disabled" else [{known_house, missing_house}])
+    first, second = report.json()["data"]
+    assert (first["total_people"], first["instruction_count"], first["effective_warning_rate"]) == (2, 1, 0.5)
+    assert first["unassigned_manager_count"] == (1 if registry == "ready" else 2)
+    assert first["active_accounts"] == (1 if registry == "ready" else 0)
+    assert (second["total_people"], second["instruction_count"], second["effective_warning_rate"]) == (1, 1, 1)
+    assert second.get("unassigned_manager_count", 0) == (0 if registry == "ready" else 1)
+    assert report.json()["total"]["unassigned_manager_count"] == response.json()["unassigned_manager_count"]

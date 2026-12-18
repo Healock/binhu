@@ -195,6 +195,8 @@ def _public_metrics(source: str, row: dict) -> dict:
         )
     else:
         result["active_accounts"] = int(row.get("active_accounts") or 0)
+        if row.get("unassigned_manager_count"):
+            result["unassigned_manager_count"] = row["unassigned_manager_count"]
     return result
 
 
@@ -212,6 +214,9 @@ def _total(source: str, rows: list[dict]) -> dict:
     else:
         keys.append("active_accounts")
     result = {key: sum(int(row.get(key) or 0) for row in rows) for key in keys}
+    pending = sum(row.get("unassigned_manager_count", 0) for row in rows)
+    if source == "manager" and pending:
+        result["unassigned_manager_count"] = pending
     result["business_date"] = "总计"
     result["effective_warning_rate"] = _rate(
         result["instruction_count"], result["total_people"]
@@ -324,8 +329,13 @@ async def _commit_source(
                         "duplicate_count": result["duplicate_count"],
                         "unclassified_count": result["unclassified_count"],
                         **({"invalid_count": result["invalid_count"]} if "invalid_count" in result else {}),
-                        **({"unassigned_manager_count": result["unassigned_manager_count"]}
-                           if "unassigned_manager_count" in result else {}),
+                        **({
+                            "unassigned_manager_count": result["unassigned_manager_count"],
+                            "unassigned_manager_by_date": {
+                                row["date"]: row["unassigned_manager_count"] for row in result["rows"]
+                                if row.get("unassigned_manager_count")
+                            },
+                        } if "unassigned_manager_count" in result else {}),
                         "invalid_time_count": result.get("invalid_time_count", 0),
                         "out_of_range_count": result.get("out_of_range_count", 0),
                     }, ensure_ascii=False),
@@ -423,10 +433,8 @@ async def import_code_summary(
         payload = DateRangeRequest(start_date=start_date, end_date=end_date)
         if not workbook.manager_v2 and (business_codes or registrations or roster or coordinators):
             raise HTTPException(400, "参考资料仅用于新版管家码申报明细")
-        if workbook.manager_v2 and not roster and (business_codes or registrations or not settings.REGISTRY_FEATURE_ENABLED):
-            raise HTTPException(400, "请上传二房东名单。仅从辖区档案统计时可不上传参考文件")
-        if workbook.manager_v2 and not coordinators.strip():
-            raise HTTPException(400, "请填写不计入活跃账户的统管人员姓名；如无统管人员请填“无”")
+        if workbook.manager_v2 and not roster and (business_codes or registrations):
+            raise HTTPException(400, "补充身份资料须和二房东名单一同提供")
         if coordinators.strip() == "无":
             coordinators = ""
     except CodeSummaryError as exc:
@@ -464,11 +472,12 @@ async def import_code_summary(
                 ManagerResolver, **refs, coordinators=coordinators, addresses=addresses,
             )
             del refs
-            if not roster:
+            if not roster and settings.REGISTRY_FEATURE_ENABLED:
                 try:
                     registry_rows = await load_manager_registry_rows(db_manager.get_pool("registry"), addresses)
                 except (TimeoutError, ValueError, MySQLError):
-                    raise HTTPException(503, "辖区档案暂不可查询，请稍后重试，已有汇总未更新") from None
+                    # Keep the scan metrics usable even if attribution data is unavailable.
+                    registry_rows = []
                 resolver.add_registry_rows(registry_rows)
             options["manager_lookup"] = resolver.resolve
         result = await asyncio.to_thread(
@@ -598,8 +607,9 @@ async def search_code_summaries(
             "snapshot.social_scan_count,snapshot.unclassified_scan_count,"
             "snapshot.active_accounts,snapshot.instruction_count,"
             "snapshot.new_registration_count,snapshot.excluded_identity_count,"
-            "snapshot.duplicate_removed_count "
+            "snapshot.duplicate_removed_count,run.summary_json "
             "FROM _code_daily_snapshots snapshot "
+            "LEFT JOIN _code_summary_runs run ON run.id=snapshot.run_id "
             "JOIN (SELECT business_date,COALESCE(MAX(CASE WHEN classifier_version=%s THEN version_no END),"
             "MAX(version_no)) version_no "
             "FROM _code_daily_snapshots WHERE source_kind=%s "
@@ -618,6 +628,7 @@ async def search_code_summaries(
                 "active_accounts": row[10], "instruction_count": row[11],
                 "new_registration_count": row[12], "excluded_identity_count": row[13],
                 "duplicate_removed_count": row[14],
+                "unassigned_manager_count": _json_value(row[15]).get("unassigned_manager_by_date", {}).get(row[0].isoformat(), 0),
             }
             for row in await cur.fetchall()
         ]
