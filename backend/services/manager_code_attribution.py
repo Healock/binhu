@@ -157,9 +157,7 @@ def _roster_people(label, directory):
 
 
 class ManagerResolver:
-    def __init__(self, *, codes=None, registrations=None, roster=None, coordinators="", addresses=()):
-        self.excluded_names = {person_name(v) for v in _split(coordinators)}
-        self.excluded_ids = set()
+    def __init__(self, *, codes=None, registrations=None, roster=None, addresses=()):
         self.directory = defaultdict(lambda: defaultdict(set))
         self.has_roster = roster is not None
         self.roster_accounts = defaultdict(set)
@@ -197,8 +195,6 @@ class ManagerResolver:
             for name, phone, document in roster_identities:
                 self._index_identity(name, phone, document)
             for key, name, phone, document in relations:
-                if self._excluded(name, document):
-                    continue
                 if document:
                     self.roster_accounts[key].add(document)
                 elif phone:
@@ -206,26 +202,19 @@ class ManagerResolver:
                     if not candidates:
                         self.roster_accounts[key].add(f"contact:{name}:{phone}")
                     elif len(candidates) == 1:
-                        candidate = next(iter(candidates))
-                        if candidate not in self.excluded_ids:
-                            self.roster_accounts[key].add(candidate)
+                        self.roster_accounts[key].update(candidates)
 
     def _index_identity(self, name, phone, document):
         name, phone, document = person_name(name), text(phone), _identity(document)
-        if name in self.excluded_names and document:
-            self.excluded_ids.add(document)
         if name and PHONE.fullmatch(phone) and document:
             self.directory[phone][name].add(document)
 
-    def _excluded(self, name, doc):
-        return name in self.excluded_names or doc in self.excluded_ids
-
     def add_registry_rows(self, rows):
-        for prop_id, address, person_id, nm, doc, since, until in rows:
+        for prop_id, address, person_id, doc, since, until in rows:
             key = address_key(address)
             self.registry_houses[key].add(prop_id)
             doc = _identity(doc)
-            if person_id and not self._excluded(person_name(nm), doc):
+            if person_id:
                 self.registry_people[key].add((doc or f"registry:{person_id}", since, until))
 
     def resolve(self, address, scan_time):
@@ -264,7 +253,7 @@ async def load_manager_registry_rows(pool, addresses):
             for offset in range(0, len(total), 500):
                 chunk = tuple(total[offset:offset + 500])
                 await cur.execute(
-                    "SELECT prop.id, prop.natural_address, person.id, person.name, person.identity_number, "
+                    "SELECT prop.id, prop.natural_address, person.id, person.identity_number, "
                     "rel.valid_from, rel.valid_to FROM registry_properties prop "
                     "LEFT JOIN registry_property_person_roles rel ON rel.property_id=prop.id AND rel.verified=1 "
                     "AND rel.role_type_id IN (SELECT id FROM registry_role_types WHERE code IN ('sub_landlord','manager')) "

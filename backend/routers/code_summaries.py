@@ -9,7 +9,7 @@ from pathlib import PurePath
 from typing import Literal
 
 from aiomysql import Error as MySQLError, IntegrityError
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field, model_validator
 
 from config import settings
@@ -411,11 +411,8 @@ async def import_code_summary(
     business_codes: UploadFile | None = None,
     registrations: UploadFile | None = None,
     roster: UploadFile | None = None,
-    coordinators: str | None = Form(None, max_length=512),
 ):
-    if not isinstance(coordinators, str):
-        coordinators = ""
-    if source == "peace" and (business_codes or registrations or roster or coordinators):
+    if source == "peace" and (business_codes or registrations or roster):
         raise HTTPException(400, "平安码不接受管家参考资料")
     content, suffix = await _read_summary_upload(
         file, MAX_FILE_BYTES, {".xlsx", ".xls"} if source == "manager" else {".xlsx"},
@@ -431,12 +428,10 @@ async def import_code_summary(
         if (end_date - start_date).days + 1 > MAX_RANGE_DAYS:
             raise CodeSummaryError("range_too_large", "文件最多跨 31 天，请按日期拆分")
         payload = DateRangeRequest(start_date=start_date, end_date=end_date)
-        if not workbook.manager_v2 and (business_codes or registrations or roster or coordinators):
+        if not workbook.manager_v2 and (business_codes or registrations or roster):
             raise HTTPException(400, "参考资料仅用于新版管家码申报明细")
         if workbook.manager_v2 and not roster and (business_codes or registrations):
             raise HTTPException(400, "补充身份资料须和二房东名单一同提供")
-        if coordinators.strip() == "无":
-            coordinators = ""
     except CodeSummaryError as exc:
         raise HTTPException(400, exc.message) from None
 
@@ -469,7 +464,7 @@ async def import_code_summary(
                         raise HTTPException(413, "申报和参考文件合计不能超过 55MB")
             addresses = {row.get("residenceAddress") for row in rows}
             resolver = await asyncio.to_thread(
-                ManagerResolver, **refs, coordinators=coordinators, addresses=addresses,
+                ManagerResolver, **refs, addresses=addresses,
             )
             del refs
             if not roster and settings.REGISTRY_FEATURE_ENABLED:
