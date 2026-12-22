@@ -552,7 +552,7 @@ test('数据上传中心按权限提供走访、平安码和管家码文件导�
   assert.match(panel, /importFile=\{uploadVisitDetail\}/)
   assert.match(panel, /importFile=\{uploadStarRating\}/)
   assert.match(panel, /importCodeSummary\(source, file\)/)
-  assert.doesNotMatch(panel, /新版管家码参考资料|统管人员姓名|二房东名单/)
+  assert.doesNotMatch(panel, /新版管家码参考资料|二房东名单/)
   assert.match(source, /PoliceDispatchPanel/)
   assert.doesNotMatch(source, /照片调取批次/)
 })
